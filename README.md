@@ -1,6 +1,8 @@
 # QuoteAI
 
-QuoteAI is an AI quote and proposal generator for service businesses. It will use MCP, RAG, and an agentic workflow to find company information, look up pricing, and help create customer proposals.
+QuoteAI turns landscaping requests into priced proposals for Greenview Services. Customers describe the work through a shareable form. Staff review the price and supporting company policies, approve a version, and stage its PDF in the local outbox.
+
+![QuoteAI staff dashboard showing customer requests, review status, and the local outbox](docs/images/staff-dashboard.png)
 
 ## Team
 
@@ -11,15 +13,6 @@ QuoteAI is an AI quote and proposal generator for service businesses. It will us
 | Jorge Diaz | MCP server and backend operations | app/backend/ |
 | Vanessa Guzman | Agentic pipeline | app/agent/ |
 | Everyone | Shared contracts and testing | app/contracts/, tests/ |
-
-## Setup
-
-Clone the repository:
-
-```bash
-git clone https://github.com/steevy-cpu/quote_ai.git
-cd quote_ai
-```
 
 ## Structure
 
@@ -44,22 +37,43 @@ quote_ai/
 └── README.md
 ```
 
-Empty `.gitkeep` files keep the folders visible in GitHub.
+
 
 ## Run the connected Greenview workspace
 
-For PR review, run `git switch integration/browser-customer-journey` after cloning.
-
-From the repository root, use Python 3.13 with venv, Node 22.12+ with npm, and the SQLite CLI for inspection. Install the Python dependencies, then follow the [one-time MiniLM download and SHA-256 check](app/knowledge/SEMANTIC.md#model-and-setup). If you already have the verified export, the Python server reuses it offline. For a custom directory, export `QUOTEAI_MODEL_DIR` pointing to the folder containing `model.onnx` and `tokenizer.json`.
+On a Mac with Git, Python 3.13, and Node.js 22.12+ with npm installed, run these commands once. The integration branch contains the presentation build while PR #5 is open.
 
 ```sh
+git clone --branch integration/browser-customer-journey https://github.com/steevy-cpu/quote_ai.git
+cd quote_ai
 python3.13 -m venv .venv
-. .venv/bin/activate
+source .venv/bin/activate
 python -m pip install -r app/web/requirements.txt
 (cd frontend && npm ci && npm run build)
+```
+
+Download and verify the CPU retrieval model once (internet required):
+
+```sh
+(
+  set -eu
+  model_store="$HOME/.cache/chroma/onnx_models/all-MiniLM-L6-v2"
+  mkdir -p "$model_store"
+  cd "$model_store"
+  curl --fail --location --retry 2 -o onnx.tar.gz https://chroma-onnx-models.s3.amazonaws.com/all-MiniLM-L6-v2/onnx.tar.gz
+  echo '913d7300ceae3b2dbc2c50d1de4baacab4be7b9380491c27fab7418616a16ec3  onnx.tar.gz' | shasum -a 256 -c -
+  tar -xzf onnx.tar.gz onnx/model.onnx onnx/tokenizer.json
+)
+```
+
+Initialize the catalog and start the app:
+
+```sh
 python -m app.backend.pricing data/generated/pricing.sqlite3
 python -m app.web --database data/generated/pricing.sqlite3
 ```
+
+On later runs, from the repository root, use `.venv/bin/python -m app.web --database data/generated/pricing.sqlite3`. Each teammate has a separate local database.
 
 Set a local staff review key at the terminal prompt. Python serves both pages, initializes proposal and outbox tables, and launches the MCP server with the local MiniLM model and PDF renderer. The customer intake uses local rules and needs no LLM credential.
 
