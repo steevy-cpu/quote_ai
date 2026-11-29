@@ -1,0 +1,42 @@
+[
+  {
+    "id": "Q1",
+    "message": "After you cut the grass and gather the leaves, does everything go into the pile by my compost bin, or does some of it stay where it fell?",
+    "required": ["SG-02", "SG-03"]
+  },
+  {
+    "id": "Q2",
+    "message": "I have six flower beds and want someone to pull weeds twice this spring. When I ask for a price, is the number you need six or two?",
+    "required": ["SG-04"]
+  },
+  {
+    "id": "Q3",
+    "message": "The building manager can let your crew into the courtyard on Tuesday. What do I need to arrange with her, and does Tuesday count as booked once I get the price?",
+    "required": ["VQ-01", "VQ-02"]
+  },
+  {
+    "id": "Q4",
+    "message": "My landlord asked me to get a Greenview quote for pressure-washing the patio. Is that one of the jobs I can get an estimate for here?",
+    "required": ["SG-01"]
+  },
+  {
+    "id": "Q5",
+    "clauses": [
+      {
+        "id": "Q5a",
+        "message": "My neighbor and I disagree about how long it’ll take to gather the leaves. Who figures out the hours before you price the job?",
+        "required": ["SG-03"]
+      },
+      {
+        "id": "Q5b",
+        "message": "If the crew finishes early, do I pay for the full estimate?",
+        "required": []
+      }
+    ]
+  },
+  {
+    "id": "Q6",
+    "message": "When someone checks my flower beds, will they text me photos of anything that looks unhealthy?",
+    "required": []
+  }
+]
