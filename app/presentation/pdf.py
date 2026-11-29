@@ -160,8 +160,8 @@ def page_furniture(page, proposal):
     page.draw_circle((56.5, 60), 1.15, color=white, width=1)
     page.insert_text((90, 52), "Greenview Services", fontname="hebo", fontsize=15, color=navy)
     page.insert_text((90, 68), "Professional services", fontsize=8.8, color=muted)
-    page.draw_rect((right - 95, 43, right, 65), radius=0.19, color=None, fill=(0.88, 0.96, 0.93))
-    page.insert_text((right - 86, 57), "PROPOSAL · DEMO", fontname="hebo", fontsize=8.4, color=teal)
+    page.draw_rect((right - 66, 43, right, 65), radius=0.19, color=None, fill=(0.88, 0.96, 0.93))
+    page.insert_text((right - 56, 57), "PROPOSAL", fontname="hebo", fontsize=8.4, color=teal)
     page.draw_line((left, 93), (right, 93), color=line, width=0.65)
 
     page.draw_line((left, 736), (right, 736), color=line, width=0.65)

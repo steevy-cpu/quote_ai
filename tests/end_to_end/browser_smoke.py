@@ -102,13 +102,13 @@ def staff_review(context, page, url, key, db):
     p = detail.value.json()
     assert p["customer_request"]["service_address"] == "400 Cedar Lane"
     assert "Cedar Lane" not in p["customer_request"]["message"]
-    expect(page.get_by_text("Service address: 400 Cedar Lane", exact=True)).to_be_visible()
+    expect(page.locator(".review-contact").get_by_text("400 Cedar Lane", exact=True)).to_be_visible()
     path = url + "/api/proposals/" + p["proposal_id"]
     assert context.request.get(path).status == 403
     assert context.request.post(path + "/approve", data={"version": p["version"]}).status == 403
     expect(page.locator(".total-row strong")).to_have_text("$24.00")
     expect(page.get_by_role("paragraph").filter(has_text="Mow 600 square feet of lawn per visit.")).to_be_visible()
-    expect(page.get_by_text("SG-02 ·", exact=False).first).to_be_visible()
+    expect(page.locator(".policy-passage").get_by_text("SG-02", exact=True)).to_be_visible()
     stage = page.get_by_role("button", name="Stage in local outbox")
     expect(stage).to_be_disabled()
     page.get_by_role("button", name="Approve version 1").click()
@@ -134,7 +134,7 @@ def staff_review(context, page, url, key, db):
         for content in ("Greenview Services", "Morgan Ellis", "400 Cedar Lane", "600 sq ft", "$0.04 per sq ft",
                         "Estimated total per visit: $24.00", "Clippings stay", "Powered by QuoteAI", "Approved v1"):
             assert content in text, text
-        for private in ("sq_ft", "lawn_mowing", "SG-02"):
+        for private in ("DEMO", "sq_ft", "lawn_mowing", "SG-02"):
             assert private not in text, text
     with page.expect_response(lambda r: r.url.endswith("/send")):
         page.get_by_role("button", name="Retry staging").click()
@@ -142,8 +142,8 @@ def staff_review(context, page, url, key, db):
         assert connection.execute("SELECT version, attachment FROM email_outbox").fetchall() == [(1, pdf)]
     page.get_by_role("button", name="Back to requests").click()
     rows.filter(has=page.get_by_text("Sam", exact=True)).click()
-    expect(page.get_by_text("SG-04 ·", exact=False).first).to_be_visible()
-    expect(page.get_by_text("VQ-02 ·", exact=False).first).to_be_visible()
+    expect(page.locator(".policy-passage").get_by_text("SG-04", exact=True)).to_be_visible()
+    expect(page.locator(".policy-passage").get_by_text("VQ-02", exact=True)).to_be_visible()
     expect(page.get_by_text("Friday (pending staff confirmation)", exact=False).first).to_be_visible()
     nav.get_by_role("button", name="Dashboard").click()
     expect(page.locator(".stat-value")).to_have_text(["5", "4", "0", "1"])
@@ -227,16 +227,23 @@ def staff_mvp(customer, staff, url, key, db):
     expect(rows).to_have_count(1)
     expect(rows.first).to_contain_text("Ready for review")
     rows.first.click()
-    expect(desk.get_by_text("Request " + rid, exact=True)).to_be_visible()
-    expect(desk.get_by_text("SG-02 ·", exact=False).first).to_be_visible()
+    desk.get_by_text("Record details", exact=True).click()
+    expect(desk.locator(".review-ids").get_by_text(rid, exact=True)).to_be_visible()
+    desk.get_by_text("Record details", exact=True).click()
+    expect(desk.locator(".policy-passage").get_by_text("SG-02", exact=True)).to_be_visible()
     expect(desk.locator(".total-row strong")).to_have_text("$16.00")
     desk.get_by_text("Original request", exact=True).click()
     expect(desk.locator(".request-message")).to_contain_text(first)
     expect(desk.locator(".request-message")).to_contain_text(reply)
+    desk.get_by_text("Original request", exact=True).click()
     desk.get_by_role("button", name="Approve version 1").click()
     desk.get_by_role("button", name="Stage in local outbox").click()
     with desk.expect_response(lambda r: r.url.endswith("/send") and r.ok):
         desk.get_by_role("button", name="Retry staging").click()
+    expect(desk.get_by_text("Staged in local outbox", exact=True)).to_be_visible()
+    expect(desk.locator(".policy-catalog code").filter(has_text="sq_ft")).to_be_visible()
+    if folder:
+        desk.locator(".review-grid").screenshot(path=str(Path(folder) / "staged-proposal-review.png"))
     nav.get_by_role("button", name="Local outbox").click()
     expect(desk.locator(".outbox-entry")).to_have_count(1)
 
@@ -247,6 +254,7 @@ def staff_mvp(customer, staff, url, key, db):
         pdf = bytes(frame.evaluate("async el => Array.from(new Uint8Array(await (await fetch(el.src)).arrayBuffer()))"))
         with pymupdf.open(stream=pdf, filetype="pdf") as document:
             text = " ".join(document[0].get_text().split())
+            assert "DEMO" not in text and "PROPOSAL" in text, text
             for expected in ("Estimated total per visit: " + total, "Approved v" + str(version), rate + " per sq ft"):
                 assert expected in text, text
         return pdf

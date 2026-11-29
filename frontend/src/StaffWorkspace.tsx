@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { ArrowRight, Database, DollarSign, FileCheck2, FileText, Inbox, LayoutDashboard, Link2, LockKeyhole, RefreshCw, Send, ShieldCheck } from 'lucide-react';
+import { ArrowRight, BookOpen, ClipboardList, SlidersHorizontal, Database, DollarSign, FileCheck2, FileText, Inbox, LayoutDashboard, Link2, LockKeyhole, RefreshCw, Send, ShieldCheck } from 'lucide-react';
 import { PageHeader, RequestRow, StatCard, WorkspaceLayout, type NavigationItem } from './WorkspaceLayout';
 import { Badge, Field, InfoBox, SectionCard } from './components';
 import { CompanyRates, Integrations, rateLabel, serviceName, unitName } from './StaffTools';
@@ -196,6 +196,28 @@ function StagedPdf({ id, version, staffKey }: { id: string; version: number; sta
   </div>;
 }
 
+function PolicyPassages({ citations }: { citations: Proposal['citations'] }) {
+  return <SectionCard title="Supporting policy" icon={<BookOpen size={18}/>} className="policy-card">
+    {citations.length === 0 && <p className="page-description">No policy passages saved with this version.</p>}
+    {citations.map(citation => {
+      const split = citation.source.indexOf(', ');
+      const source = split < 0 ? citation.source : citation.source.slice(0, split);
+      const title = split < 0 ? citation.source : citation.source.slice(split + 2);
+      // Render the catalog annotation separately when it follows the saved passage.
+      const catalog = /\s+Service ID `([^`]+)` · unit `([^`]+)`\.$/.exec(citation.text);
+      const body = catalog ? citation.text.slice(0, catalog.index) : citation.text;
+      const [lead, ...rules] = body.split(/(?<=[.!?])\s+(?=[A-Z])/);
+      return <article className="policy-passage" key={citation.chunk_id + citation.source}>
+        <div className="policy-source"><span className="policy-id">{citation.chunk_id}</span>{split >= 0 && source}</div>
+        <h4>{title}</h4><p>{lead}</p>
+        {rules.length > 0 && <ul>{rules.map((rule, i) => <li key={i}>{rule}</li>)}</ul>}
+        {catalog && <div className="policy-catalog"><span>Service ID <code>{catalog[1]}</code></span>
+          <span>Unit <code>{catalog[2]}</code></span></div>}
+      </article>;
+    })}
+  </SectionCard>;
+}
+
 function DraftReview({ initial, staffKey }: { initial: Proposal; staffKey: string }) {
   const [p, setProposal] = useState(initial), [title, setTitle] = useState(initial.title), [scope, setScope] = useState(initial.scope);
   const [busy, setBusy] = useState(false), [error, setError] = useState('');
@@ -213,31 +235,47 @@ function DraftReview({ initial, staffKey }: { initial: Proposal; staffKey: strin
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { setBusy(false); }
   }
-  return <>
+  return <div className="proposal-review">
     {error && <p role="alert">{error}</p>}
-    <div className="builder-grid staff-detail">
-    <SectionCard title={p.title} aside={<Badge>{statusLabel(p.status)}</Badge>}>
-      <p>{p.customer_request.customer_name} · {p.customer_request.customer_email}</p>
-      {p.customer_request.service_address && <p>Service address: {p.customer_request.service_address}</p>}
-      <p>Request {p.request_id}</p>
-      <p>Proposal {p.proposal_id} · Version {p.version}</p><p>{p.scope}</p>
-      <details><summary>Original request</summary><p className="request-message">{p.customer_request.message}</p></details>
-      <table className="connected-items"><thead><tr><th>Service</th><th>Quantity</th><th>Unit price</th><th>Amount</th></tr></thead>
-        <tbody>{p.quote.items.map((item, i) => <tr key={i}><td>{serviceName(item.service_id)}</td><td>{item.quantity} {unitName(item.unit)}</td>
-          <td>{rateLabel(item.unit_price_cents)}{item.original_unit_price_cents != null &&
-            <small className="rate-note">Original {rateLabel(item.original_unit_price_cents)} · {item.adjustment_reason}</small>}</td><td>{money(item.line_total_cents, p.quote.currency)}</td></tr>)}</tbody></table>
-      <div className="total-row"><span>Total</span><strong>{money(p.quote.total_cents, p.quote.currency)}</strong></div>
-      {p.exclusions.map((line, i) => <p key={i}>Excluded: {line}</p>)}
-    </SectionCard>
-    <SectionCard title="Supporting policy">{p.citations.map(c => <article key={c.source + c.chunk_id}>
-      <strong>{c.chunk_id} · {c.source}</strong><p>{c.text}</p></article>)}</SectionCard>
+    <div className="builder-grid review-grid">
+      <section className="card quote-summary" aria-labelledby="review-title">
+        <header className="review-band">
+          <span className="review-version"><FileText size={15}/> Version {p.version}</span>
+          <Badge tone={reviewed ? 'teal' : 'amber'}>{statusLabel(p.status)}</Badge>
+          <h2 id="review-title">{p.title}</h2>
+        </header>
+        <div className="review-content">
+          <dl className="review-contact">
+            <div><dt>Prepared for</dt><dd><strong>{p.customer_request.customer_name}</strong>
+              <span>{p.customer_request.customer_email}</span></dd></div>
+            {p.customer_request.service_address && <div><dt>Service address</dt><dd>{p.customer_request.service_address}</dd></div>}
+          </dl>
+          <h3>Scope of work</h3><p className="review-scope">{p.scope}</p>
+          {p.exclusions.length > 0 && <><h3>Exclusions</h3><ul>{p.exclusions.map((line, i) => <li key={i}>{line}</li>)}</ul></>}
+          <div className="review-table-wrap"><table className="connected-items" aria-label="Proposal pricing">
+            <thead><tr><th>Service</th><th>Quantity</th><th>Unit price</th><th>Amount</th></tr></thead>
+            <tbody>{p.quote.items.map((item, i) => <tr key={i}><td>{serviceName(item.service_id)}</td><td>{item.quantity} {unitName(item.unit)}</td>
+              <td>{rateLabel(item.unit_price_cents)}{item.original_unit_price_cents != null &&
+                <small className="rate-note">Original {rateLabel(item.original_unit_price_cents)} · {item.adjustment_reason}</small>}</td>
+              <td>{money(item.line_total_cents, p.quote.currency)}</td></tr>)}</tbody>
+          </table></div>
+          <div className="total-row"><span>{p.quote.items.every(item => item.service_id === 'lawn_mowing') ? 'Estimated total per visit' : 'Estimated total'}</span>
+            <strong>{money(p.quote.total_cents, p.quote.currency)}</strong></div>
+          <details className="review-disclosure"><summary>Original request</summary><p className="request-message">{p.customer_request.message}</p></details>
+          <details className="review-disclosure"><summary>Record details</summary>
+            <dl className="review-ids"><div><dt>Request ID</dt><dd>{p.request_id}</dd></div>
+              <div><dt>Proposal ID</dt><dd>{p.proposal_id}</dd></div></dl>
+          </details>
+        </div>
+      </section>
+      <PolicyPassages citations={p.citations}/>
     </div>
-    {!staged && <SectionCard title="One-time price adjustment">
+    {!staged && <SectionCard title="One-time price adjustment" icon={<SlidersHorizontal size={18}/>}>
       {editingRate ? <Adjustment p={p} path={path} staffKey={staffKey} cancel={() => setEditingRate(false)}
         saved={next => { setProposal(next); setEditingRate(false); }}/> :
         <button className="btn btn-secondary" disabled={busy || changed} onClick={() => setEditingRate(true)}>Adjust draft price</button>}
     </SectionCard>}
-    <SectionCard title="Review proposal"><div className="connected-form">
+    <SectionCard title="Review proposal" icon={<ClipboardList size={18}/>}><div className="connected-form">
       <Field label="Proposal title"><input disabled={editingRate} value={title} maxLength={2500} onChange={e => setTitle(e.target.value)}/></Field>
       <Field label="Scope of work"><textarea disabled={editingRate} value={scope} rows={3} maxLength={2500} onChange={e => setScope(e.target.value)}/></Field>
       <div className="action-buttons">
@@ -248,7 +286,7 @@ function DraftReview({ initial, staffKey }: { initial: Proposal; staffKey: strin
       {staged && <><div role="status"><InfoBox title="PDF staged in local outbox" tone="teal">Version {p.version} · {p.customer_request.customer_email}</InfoBox></div>
         <StagedPdf key={p.version} id={p.proposal_id} version={p.version} staffKey={staffKey}/></>}
     </div></SectionCard>
-  </>;
+  </div>;
 }
 
 function Adjustment({ p, path, staffKey, saved, cancel }: {
