@@ -165,8 +165,9 @@ async def draft(request, snapshot, messages):
 async def list_proposals(request):
     with closing(sqlite3.connect(request.app.state.database)) as db:
         db.row_factory = sqlite3.Row
+        db.execute("BEGIN")  # Keep the inbox and outbox on the same SQLite snapshot.
         rows = db.execute("""
-            SELECT p.proposal_id, p.status, r.snapshot AS customer, q.snapshot AS quote
+            SELECT p.proposal_id, p.request_id, p.status, r.snapshot AS customer, q.snapshot AS quote
             FROM proposal_versions p
             JOIN proposal_versions first ON first.proposal_id = p.proposal_id AND first.version = 1
             JOIN customer_requests r ON r.request_id = p.request_id
@@ -177,11 +178,19 @@ async def list_proposals(request):
         summaries = []
         for row in rows:
             quote = json.loads(row["quote"])
-            summaries.append({"proposal_id": row["proposal_id"], "status": row["status"],
+            summaries.append({"proposal_id": row["proposal_id"], "request_id": row["request_id"], "status": row["status"],
                               "customer_name": json.loads(row["customer"])["customer_name"],
                               "work": [work_description(item) for item in quote["items"]],
                               "total_cents": quote["total_cents"], "currency": quote["currency"]})
-    return JSONResponse({"requests": summaries})
+        outbox = [dict(row) for row in db.execute("""
+            SELECT o.message_id, o.proposal_id, o.version, o.kind, o.recipient, o.created_at,
+                   o.attachment_type, p.title, json_extract(r.snapshot, '$.customer_name') AS customer_name
+            FROM email_outbox o
+            JOIN proposal_versions p ON p.proposal_id = o.proposal_id AND p.version = o.version
+            JOIN customer_requests r ON r.request_id = p.request_id
+            ORDER BY o.created_at DESC, o.rowid DESC
+        """)]
+    return JSONResponse({"requests": summaries, "outbox": outbox})
 
 
 async def staged_pdf(request):

@@ -109,6 +109,11 @@ class BrowserAPIJourney(unittest.TestCase):
         self.assertEqual(staged.content, pdf)
         self.assertEqual(self.client.get(url + "/versions/1/pdf", headers=self.staff).status_code, 404)
         self.assertEqual(act("edit", 2, title="Updated garden visit proposal").json()["proposal"]["version"], 3)
+        dashboard = self.client.get("/api/proposals", headers=self.staff).json()
+        entry, = dashboard["outbox"]
+        self.assertEqual((entry["proposal_id"], entry["version"], entry["title"], entry["message_id"]),
+                         (p["proposal_id"], 2, "Spring garden visits", receipt["delivery_id"]))
+        self.assertEqual(dashboard["requests"][0]["status"], "drafting")
         self.assertEqual(act("send", 2).json()["error"]["code"], "version_conflict")
         self.assertEqual(act("send", 3).json()["error"]["code"], "delivery_not_eligible")
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM email_outbox").fetchone()[0], 1)

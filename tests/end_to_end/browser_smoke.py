@@ -72,13 +72,27 @@ def customer_requests(page, db):
     print("Customer receipts passed for both property clarifications, Friday garden visits and Emily's 400 sq ft.")
 
 
-def staff_review(context, url, key, db):
+def unlock_staff(context, url, key):
     page = context.new_page()
+    # The original demo writes browser-only data on this same origin.
+    page.goto(url + "/?demo")
+    expect(page.get_by_role("heading", name="Good morning, welcome to QuoteAI")).to_be_visible()
+    assert page.evaluate("!!localStorage.getItem('quoteai-local-demo-v1')")
     page.goto(url + "/staff")
     expect(page.get_by_role("heading", name="QuoteAI | Greenview staff workspace")).to_be_visible()
     assert context.request.get(url + "/api/proposals").status == 403
     page.get_by_label("Local staff review key").fill(key)
     page.get_by_role("button", name="Unlock workspace").click()
+    expect(page.locator(".stat-value")).to_have_text(["0", "0", "0", "0"])
+    expect(page.get_by_role("navigation", name="Workspace navigation").get_by_role("button")).to_have_text(
+        ["Dashboard", "Requests", "Local outbox"])
+    return page
+
+
+def staff_review(context, page, url, key, db):
+    page.bring_to_front()
+    page.get_by_role("button", name="Refresh requests").click()
+    expect(page.locator(".stat-value")).to_have_text(["4", "4", "0", "0"])
     rows = page.locator(".request-list button")
     expect(rows).to_have_count(4)
     for i, (name, price) in enumerate((("Emily Carter", "$16.00"), ("Sam", "$50.00"), ("Lee", "$16.00"), ("Pat", "$100.00"))):
@@ -99,6 +113,11 @@ def staff_review(context, url, key, db):
     stage = page.get_by_role("button", name="Stage in local outbox")
     expect(stage).to_be_disabled()
     page.get_by_role("button", name="Approve version 1").click()
+    expect(stage).to_be_enabled()
+    nav = page.get_by_role("navigation", name="Workspace navigation")
+    nav.get_by_role("button", name="Dashboard").click()
+    expect(page.locator(".stat-value")).to_have_text(["4", "3", "1", "0"])
+    page.locator(".action-card").get_by_role("button", name="Emily Carter", exact=False).click()
     stage.click()
     expect(page.get_by_text("PDF staged in local outbox", exact=True)).to_be_visible()
     with page.expect_response(lambda r: r.url.endswith("/versions/1/pdf")) as artifact:
@@ -126,8 +145,23 @@ def staff_review(context, url, key, db):
     expect(page.get_by_text("SG-04 ·", exact=False).first).to_be_visible()
     expect(page.get_by_text("VQ-02 ·", exact=False).first).to_be_visible()
     expect(page.get_by_text("Friday (pending staff confirmation)", exact=False).first).to_be_visible()
-    print("Independent staff context: newest-first SQLite inbox, guarded list/read/approve, $16 per visit, SG-02, "
-          "approved v1, opened matching PDF bytes, one local outbox entry after retry. Friday garden draft verified.")
+    nav.get_by_role("button", name="Dashboard").click()
+    expect(page.locator(".stat-value")).to_have_text(["4", "3", "0", "1"])
+    nav.get_by_role("button", name="Local outbox").click()
+    expect(page.locator(".outbox-entry")).to_have_count(1)
+    expect(page.locator(".outbox-entry")).to_contain_text("Emily Carter")
+    expect(page.locator(".outbox-entry")).to_contain_text("Version 1")
+    page.get_by_role("button", name="Open staged PDF").click()
+    expect(page.get_by_title("Staged proposal PDF")).to_be_visible()
+    page.get_by_label("Search customer requests").fill("Sam")
+    expect(rows).to_have_count(1)
+    expect(rows.first).to_contain_text("$50.00")
+    page.get_by_role("button", name="Lock workspace").click()
+    expect(page.get_by_label("Local staff review key")).to_have_value("")
+    expect(page.locator(".request-list button")).to_have_count(0)
+    print("Separate Chromium windows: empty dashboard despite demo storage; 4 real requests; "
+          "$16 per visit with SG-02; approved v1; one staged PDF after retry, opened from local outbox; "
+          "3 pending, 1 outbox entry. Staff search and lock passed.")
 
 
 def main():
@@ -154,13 +188,14 @@ def main():
                 raise RuntimeError("The local API did not become ready")
             with sync_playwright() as engine:
                 browser = engine.chromium.launch(channel="chromium")
+                staff = browser.new_context()
+                dashboard = unlock_staff(staff, url, key)
                 customer = browser.new_context()
                 page = customer.new_page()
                 page.goto(url)
                 customer_requests(page, db)
                 customer.close()
-                staff = browser.new_context()
-                staff_review(staff, url, key, db)
+                staff_review(staff, dashboard, url, key, db)
                 staff.close()
                 browser.close()
         finally:
