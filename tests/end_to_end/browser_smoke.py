@@ -88,7 +88,7 @@ def staff_review(context, url, key, db):
     assert context.request.get(path).status == 403
     assert context.request.post(path + "/approve", data={"version": p["version"]}).status == 403
     expect(page.locator(".total-row strong")).to_have_text("$16.00")
-    expect(page.get_by_text("Mow 400 square feet of lawn per visit.", exact=True)).to_be_visible()
+    expect(page.get_by_role("paragraph").filter(has_text="Mow 400 square feet of lawn per visit.")).to_be_visible()
     expect(page.get_by_text("SG-02 ·", exact=False).first).to_be_visible()
     stage = page.get_by_role("button", name="Stage in local outbox")
     expect(stage).to_be_disabled()
@@ -102,6 +102,8 @@ def staff_review(context, url, key, db):
     assert frame.get_attribute("src").startswith("blob:")
     pdf = artifact.value.body()
     assert artifact.value.headers["content-type"] == "application/pdf"
+    viewer_bytes = frame.evaluate("async el => Array.from(new Uint8Array(await (await fetch(el.src)).arrayBuffer()))")
+    assert bytes(viewer_bytes) == pdf
     with pymupdf.open(stream=pdf, filetype="pdf") as doc:
         text = " ".join(" ".join(p.get_text() for p in doc).split())
         for content in ("Greenview Services", "Emily Carter", "400 sq ft", "$16.00", "Clippings stay", "v1"):
@@ -113,7 +115,7 @@ def staff_review(context, url, key, db):
     with closing(sqlite3.connect(db)) as connection:
         assert connection.execute("SELECT version, attachment FROM email_outbox").fetchall() == [(1, pdf)]
     page.get_by_role("button", name="Back to requests").click()
-    page.get_by_role("button", name="Sam Garden care", exact=False).click()
+    rows.filter(has=page.get_by_text("Sam", exact=True)).click()
     expect(page.get_by_text("SG-04 ·", exact=False).first).to_be_visible()
     expect(page.get_by_text("VQ-02 ·", exact=False).first).to_be_visible()
     expect(page.get_by_text("Friday (pending staff confirmation)", exact=False).first).to_be_visible()
