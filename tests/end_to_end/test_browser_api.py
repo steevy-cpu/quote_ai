@@ -4,6 +4,7 @@ from contextlib import closing
 from pathlib import Path
 import secrets
 import sqlite3
+import unicodedata
 from tempfile import TemporaryDirectory
 import unittest
 from uuid import uuid4
@@ -30,14 +31,25 @@ class BrowserAPIJourney(unittest.TestCase):
         self.assertTrue(r.is_success, r.text)
         return r.json()
 
+    def read_draft(self, *messages):
+        result = self.intake(*messages)
+        self.assertEqual(set(result), {"receipt"})
+        self.assertEqual(set(result["receipt"]), {"work"})
+        rows = self.client.get("/api/proposals", headers=self.staff).json()["requests"]
+        p = self.client.get("/api/proposals/" + rows[0]["proposal_id"], headers=self.staff).json()
+        self.assertEqual(p["request_id"], self.request_id)
+        return p
+
     def test_garden_review_retry_revision_and_pdf(self):
-        p = self.intake("How much for two garden visits, and can you come Friday?")["proposal"]
+        p = self.read_draft("How much for two garden visits, and can you come Friday?")
         self.assertEqual(p["quote"]["total_cents"], 5000)
         self.assertEqual(p["quote"]["items"][0]["quantity"], "2")
         self.assertTrue({"SG-04", "VQ-02"} <= {c["chunk_id"] for c in p["citations"]})
         self.assertIn("Friday (pending staff confirmation)", p["scope"])
         url = "/api/proposals/" + p["proposal_id"]
-        self.assertEqual(self.client.get(url).json(), p)
+        self.assertEqual(self.client.get(url, headers=self.staff).json(), p)
+        for private in ("/api/proposals", url, url + "/versions/2/pdf"):
+            self.assertEqual(self.client.get(private).status_code, 403)
 
         def act(action, v, **fields):
             return self.client.post(f"{url}/{action}", headers=self.staff, json={"version": v, **fields})
@@ -45,7 +57,7 @@ class BrowserAPIJourney(unittest.TestCase):
         self.assertEqual(act("send", 1).json()["error"]["code"], "delivery_not_eligible")
         self.assertEqual(self.client.post(url + "/approve", json={"version": 1}).status_code, 403)
         self.assertEqual(act("approve", 1).json()["proposal"]["status"], "approved")
-        revised = act("edit", 1, title="Spring garden visits").json()["proposal"]
+        revised = act("edit", 1, title="Spring garden visits", scope="Two visits to the front beds. Friday requested.").json()["proposal"]
         self.assertEqual((revised["version"], revised["status"]), (2, "drafting"))
         self.assertEqual(act("send", 1).json()["error"]["code"], "version_conflict")
         self.assertEqual(act("send", 2).json()["error"]["code"], "delivery_not_eligible")
@@ -59,9 +71,16 @@ class BrowserAPIJourney(unittest.TestCase):
         email, version, mime, filename, pdf = rows[0]
         self.assertEqual((email, version, mime, filename), ("emily@example.com", 2, "application/pdf", "proposal.pdf"))
         with pymupdf.open(stream=pdf, filetype="pdf") as doc:
-            text = " ".join(page.get_text() for page in doc)
-            for value in ("Spring garden visits", p["proposal_id"], "v2", "$50.00", "SG-04", "VQ-02"):
+            text = " ".join(unicodedata.normalize("NFKC", " ".join(page.get_text() for page in doc)).split())
+            for private in ("SG-04", "VQ-02", "garden_visit", "Company policy references"):
+                self.assertNotIn(private, text)
+            for value in ("Spring garden visits", "Emily Carter", "front beds", p["proposal_id"], "v2", "$50.00",
+                          "2 visits", "Plant purchases and installation", "confirm the appointment separately"):
                 self.assertIn(value, text)
+        staged = self.client.get(url + "/versions/2/pdf", headers=self.staff)
+        self.assertEqual(staged.headers["content-type"], "application/pdf")
+        self.assertEqual(staged.content, pdf)
+        self.assertEqual(self.client.get(url + "/versions/1/pdf", headers=self.staff).status_code, 404)
         self.assertEqual(act("edit", 2, title="Updated garden visit proposal").json()["proposal"]["version"], 3)
         self.assertEqual(act("send", 2).json()["error"]["code"], "version_conflict")
         self.assertEqual(act("send", 3).json()["error"]["code"], "delivery_not_eligible")
@@ -71,12 +90,12 @@ class BrowserAPIJourney(unittest.TestCase):
         first = "I need landscaping for a 2,500 sq. ft. property"
         self.assertIn("Which service", self.intake(first)["question"])
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM quote_snapshots").fetchone()[0], 0)
-        p = self.intake(first, "One-time mowing of 2,500 sq. ft. of mowable lawn")["proposal"]
+        p = self.read_draft(first, "One-time mowing of 2,500 sq. ft. of mowable lawn")
         self.assertEqual(p["quote"]["total_cents"], 10000)
         line, = p["quote"]["items"]
         self.assertEqual((line["service_id"], line["quantity"], line["unit"]), ("lawn_mowing", "2500", "sq_ft"))
         self.assertIn("SG-02", [c["chunk_id"] for c in p["citations"]])
-        duplicate = self.intake(first, "One-time mowing of 2,500 sq. ft. of mowable lawn")["proposal"]
+        duplicate = self.read_draft(first, "One-time mowing of 2,500 sq. ft. of mowable lawn")
         self.assertEqual(duplicate, p)
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM quote_snapshots").fetchone()[0], 1)
 
@@ -90,12 +109,12 @@ class BrowserAPIJourney(unittest.TestCase):
                     self.assertIn("square feet of mowable lawn", self.intake(*messages)["question"])
                     self.assertEqual(self.db.execute("SELECT COUNT(*) FROM quote_snapshots").fetchone()[0], count)
                     messages.append(reply)
-                draft = self.intake(*messages)["proposal"]
+                draft = self.read_draft(*messages)
                 line, = draft["quote"]["items"]
                 self.assertEqual((line["service_id"], line["quantity"], line["unit"]), ("lawn_mowing", "400", "sq_ft"))
                 self.assertEqual(draft["quote"]["total_cents"], 1600)
                 self.assertIn("SG-02", [c["chunk_id"] for c in draft["citations"]])
-                self.assertEqual(self.intake(*messages)["proposal"]["proposal_id"], draft["proposal_id"])
+                self.assertEqual(self.read_draft(*messages)["proposal_id"], draft["proposal_id"])
                 self.assertEqual(self.db.execute("SELECT COUNT(*) FROM quote_snapshots").fetchone()[0], count + 1)
 
     def test_conflicting_replies_leave_mowing_quantity_open(self):
@@ -116,7 +135,7 @@ class BrowserAPIJourney(unittest.TestCase):
         ):
             with self.subTest(reply=reply):
                 self.request_id = str(uuid4())
-                p = self.intake(first, reply)["proposal"]
+                p = self.read_draft(first, reply)
                 line, = p["quote"]["items"]
                 self.assertEqual((line["quantity"], line["unit"], p["quote"]["total_cents"]), ("400", "sq_ft", 1600))
 
@@ -136,4 +155,4 @@ class BrowserAPIJourney(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM quote_snapshots").fetchone()[0], 0)
         for answer in ("yes, all of it,", "Yes, all of it is grass."):
             self.request_id = str(uuid4())
-            self.assertEqual(self.intake(first, lot, answer)["proposal"]["quote"]["total_cents"], 10000)
+            self.assertEqual(self.read_draft(first, lot, answer)["quote"]["total_cents"], 10000)

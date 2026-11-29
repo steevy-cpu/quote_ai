@@ -3,6 +3,7 @@
 from contextlib import asynccontextmanager, closing
 from pathlib import Path
 import asyncio
+import json
 import os
 import secrets
 import sqlite3
@@ -16,13 +17,14 @@ from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.requests import Request
-from starlette.responses import JSONResponse
+from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
 from app.agent.greenview import GreenviewAgent, GreenviewExtractor, GreenviewPorts
 from app.agent.workflow import NoSupportingPassages
 from app.backend import approval, delivery, pricing, proposals
+from app.presentation.greenview import work_description
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -83,6 +85,22 @@ def ports_for(request):
     return GreenviewPorts(lambda name, args: anyio.from_thread.run(call, request, name, args))
 
 
+def receipt(proposal, status=200):
+    work = [work_description(item) for item in proposal["quote"]["items"]]
+    return JSONResponse({"receipt": {"work": work}}, status_code=status)
+
+
+def staff_only(endpoint):
+    async def authorized(request):
+        key = request.headers.get("x-review-key", "")
+        if not secrets.compare_digest(key.encode(), request.app.state.key.encode()):
+            raise Problem("unauthorized_reviewer", "Enter the local staff review key.", 403)
+        response = await endpoint(request)
+        response.headers["Cache-Control"] = "no-store"
+        return response
+    return authorized
+
+
 async def intake(request: Request):
     data = await body(request)
     name = text_field(data.get("name"), "a customer name")
@@ -107,7 +125,7 @@ async def intake(request: Request):
             proposal = await call(request, "get_proposal", {"proposal_id": saved[0]})
             if proposal["customer_request"] != snapshot:
                 raise Problem("request_conflict", "Start a new request for changed customer details.", 409)
-            return JSONResponse({"proposal": proposal})
+            return receipt(proposal)
         return await draft(request, snapshot, messages)
 
 
@@ -122,7 +140,7 @@ async def draft(request, snapshot, messages):
             if not question and index != len(messages) - 1:
                 raise Problem("invalid_input", "A completed intake cannot accept another clarification.")
         if question:
-            return JSONResponse({"state": agent.state.value, "question": question})
+            return JSONResponse({"question": question})
         evidence_query = agent.intake.service.replace("_", " ") + " " + messages[-1]
         scope = await anyio.to_thread.run_sync(lambda: agent.prepare_draft(evidence_query=evidence_query))
     except NoSupportingPassages as exc:
@@ -136,7 +154,44 @@ async def draft(request, snapshot, messages):
         "citations": ports.chunks, "customer_request": snapshot,
     })
     proposal = await call(request, "get_proposal", {"proposal_id": saved["proposal_id"], "version": saved["version"]})
-    return JSONResponse({"proposal": proposal}, status_code=201)
+    return receipt(proposal, status=201)
+
+
+async def list_proposals(request):
+    with closing(sqlite3.connect(request.app.state.database)) as db:
+        db.row_factory = sqlite3.Row
+        rows = db.execute("""
+            SELECT p.proposal_id, p.status, r.snapshot AS customer, q.snapshot AS quote
+            FROM proposal_versions p
+            JOIN proposal_versions first ON first.proposal_id = p.proposal_id AND first.version = 1
+            JOIN customer_requests r ON r.request_id = p.request_id
+            JOIN quote_snapshots q ON q.quote_id = p.quote_id
+            WHERE p.version = (SELECT MAX(v.version) FROM proposal_versions v WHERE v.proposal_id = p.proposal_id)
+            ORDER BY first.created_at DESC, first.rowid DESC
+        """)
+        summaries = []
+        for row in rows:
+            quote = json.loads(row["quote"])
+            summaries.append({"proposal_id": row["proposal_id"], "status": row["status"],
+                              "customer_name": json.loads(row["customer"])["customer_name"],
+                              "work": [work_description(item) for item in quote["items"]],
+                              "total_cents": quote["total_cents"], "currency": quote["currency"]})
+    return JSONResponse({"requests": summaries})
+
+
+async def staged_pdf(request):
+    version = request.path_params["version"]
+    if not 0 < version < 2**63:
+        raise Problem("pdf_not_found", "No PDF staged for this version.", 404)
+    with closing(sqlite3.connect(request.app.state.database)) as db:
+        row = db.execute("""SELECT attachment FROM email_outbox
+                            WHERE proposal_id = ? AND version = ? AND kind = 'proposal'
+                              AND attachment_type = 'application/pdf'""",
+                         (request.path_params["proposal_id"], version)).fetchone()
+    if not row:
+        raise Problem("pdf_not_found", "No PDF staged for this version.", 404)
+    return Response(row[0], media_type="application/pdf",
+                    headers={"Content-Disposition": 'inline; filename="proposal.pdf"'})
 
 
 async def get_proposal(request):
@@ -152,8 +207,6 @@ async def change_proposal(request):
     target = {"proposal_id": pid, "version": version}
     if action not in ("approve", "edit", "send"):
         raise Problem("unknown_action", "Unknown proposal action.", 404)
-    if not secrets.compare_digest(request.headers.get("x-review-key", "").encode(), request.app.state.key.encode()):
-        raise Problem("unauthorized_reviewer", "Enter the local staff review key.", 403)
     if action == "approve":
         with closing(sqlite3.connect(request.app.state.database)) as db:
             checked(approval.approve_proposal(db, pid, version, "approve", reviewer=request.app.state.reviewer))
@@ -161,6 +214,8 @@ async def change_proposal(request):
         title = text_field(data.get("title"), "the revised title")
         current = await call(request, "get_proposal", target)
         fields = {key: current[key] for key in ("request_id", "quote_id", "scope", "exclusions", "citations")}
+        if "scope" in data:
+            fields["scope"] = text_field(data["scope"], "a work description")
         await call(request, "save_proposal", dict(fields, proposal_id=pid, expected_version=version, title=title))
     else:
         # A retry may reuse the current version's receipt. An old browser tab
@@ -194,14 +249,21 @@ def create_app(database, review_key, reviewer_id):
             yield
 
     async def problem_handler(request, exc):
-        return JSONResponse({"error": exc.detail}, status_code=exc.status)
+        return JSONResponse({"error": exc.detail}, status_code=exc.status, headers={"Cache-Control": "no-store"})
+
+    async def staff_page(request):
+        return FileResponse(ROOT / "frontend/dist/index.html")
 
     app = Starlette(lifespan=lifespan, exception_handlers={Problem: problem_handler},
                     middleware=[Middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])],
                     routes=[
                         Route("/api/intake", intake, methods=["POST"]),
-                        Route("/api/proposals/{proposal_id}", get_proposal),
-                        Route("/api/proposals/{proposal_id}/{action}", change_proposal, methods=["POST"]),
+                        Route("/api/proposals", staff_only(list_proposals)),
+                        Route("/api/proposals/{proposal_id}", staff_only(get_proposal)),
+                        Route("/api/proposals/{proposal_id}/versions/{version:int}/pdf", staff_only(staged_pdf)),
+                        Route("/api/proposals/{proposal_id}/{action}", staff_only(change_proposal), methods=["POST"]),
+                        Route("/staff", staff_page),
+                        Route("/staff/", staff_page),
                         Mount("/", app=StaticFiles(directory=ROOT / "frontend/dist", html=True, check_dir=False)),
                     ])
     app.state.database = database

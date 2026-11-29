@@ -334,3 +334,17 @@ h1,h2,h3,p { margin: 0; }
   .pdf-top, .pdf-details, .pdf-th { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
   .pdf-tr, .pdf-scope, .pdf-terms { break-inside: avoid; }
 }
+
+.content.connected { max-width: 960px; }
+.content.customer-workspace { max-width: 760px; }
+.greenview-brand { display: flex; align-items: center; gap: 8px; color: #24614a; }
+.customer-workspace .btn-primary { background: #24614a; color: #fff; }
+.inbox-refresh { margin-bottom: 16px; }
+.request-list { list-style: none; margin: 0; padding: 0; }
+.request-list li + li { border-top: 1px solid var(--line); }
+.request-list button { width: 100%; background: transparent; border: 0; color: inherit; cursor: pointer; display: flex; gap: 16px; align-items: center; justify-content: space-between; padding: 14px 4px; text-align: left; }
+.request-list button:hover { background: #f0f7f5; }
+.request-list button > span { display: grid; gap: 6px; }
+.request-list button > span:last-child { justify-items: end; }
+.request-message { white-space: pre-line; }
+.staged-pdf { width: 100%; height: 65vh; border: 1px solid var(--line); }

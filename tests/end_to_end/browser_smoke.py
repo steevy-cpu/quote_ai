@@ -13,73 +13,112 @@ import time
 from urllib.error import URLError
 from urllib.request import urlopen
 
+import pymupdf
 from playwright.sync_api import expect, sync_playwright
 
 
-def mowing_clarification(page, db):
-    small_yard = [
-        "How much do you guys charge people for a regular lawn mowing service? My yard is really small.",
-        "Okay, but it is really small.",
-        "Okay it's 400 square feet.",
-    ]
-    property_area = [
-        "I need landscaping for a 2,500 sq. ft. property.",
-        "Lawn mowing",
-        "okay, 2,500 sq. ft. property.",
-    ]
+def customer_requests(page, db):
+    property_request = ["I need landscaping for a 2,500 sq. ft. property.", "Lawn mowing",
+                        "okay, 2,500 sq. ft. property."]
     cases = [
-        (small_yard, "400", "$16.00"),
-        (property_area + ["yes, all of it"], "2500", "$100.00"),
-        (property_area + ["only 400 square feet is grass"], "400", "$16.00"),
+        ("Pat", property_request + ["yes, all of it"], "Mow 2500 sq ft of lawn per visit"),
+        ("Lee", property_request + ["only 400 square feet is grass"], "Mow 400 sq ft of lawn per visit"),
+        ("Sam", ["How much for two garden visits, and can you come Friday?"], "Garden care for 2 visits"),
+        ("Emily Carter", ["How much do you guys charge people for a regular lawn mowing service? My yard is really small.",
+                          "Okay, but it is really small.", "Okay it’s 400 square feet."], "Mow 400 sq ft of lawn per visit"),
     ]
-    outcomes = []
     request_ids = set()
     with closing(sqlite3.connect(db)) as connection:
-        def snapshots():
-            return connection.execute("SELECT COUNT(*) FROM quote_snapshots").fetchone()[0]
-
-        for messages, quantity, total in cases:
-            if outcomes:
+        for index, (name, messages, expected_work) in enumerate(cases):
+            if index:
                 page.get_by_role("link", name="New request").click()
-            page.get_by_label("Customer name").fill("Emily Carter")
-            page.get_by_label("Customer email").fill("emily@example.com")
-            before = snapshots()
-            questions, counts = [], []
-            for index, message in enumerate(messages):
-                page.get_by_label("Clarification" if index else "Requested work").fill(message)
+            expect(page.get_by_role("heading", name="What can we help you with?")).to_be_visible()
+            page.get_by_label("Customer name").fill(name)
+            page.get_by_label("Customer email").fill("customer@example.com")
+            for turn, message in enumerate(messages):
+                page.get_by_label("Clarification" if turn else "Requested work").fill(message)
                 with page.expect_response(lambda r: r.url.endswith("/api/intake"), timeout=60000) as response:
-                    page.get_by_role("button", name="Submit clarification" if index else "Request proposal").click()
+                    page.get_by_role("button", name="Submit clarification" if turn else "Submit request").click()
                 payload = response.value.request.post_data_json
-                assert payload["messages"] == messages[:index + 1]
-                if index == 0:
+                assert payload["messages"] == messages[:turn + 1]
+                if not turn:
                     request_id = payload["request_id"]
                     assert request_id not in request_ids
                     request_ids.add(request_id)
                 assert payload["request_id"] == request_id
                 assert response.value.ok, response.value.text()
                 result = response.value.json()
-                counts.append(snapshots() - before)
-                if "proposal" in result:
-                    expect(page.locator(".total-row strong")).to_have_text(total)
-                    expect(page.get_by_role("cell", name=f"{quantity} sq_ft", exact=True)).to_be_visible()
-                    expect(page.get_by_text(f"Mow {quantity} square feet of lawn per visit.", exact=True)).to_be_visible()
-                    expect(page.get_by_text("SG-02 ·", exact=False).first).to_be_visible()
-                    break
-                question = result["question"]
-                expect(page.get_by_role("status")).to_contain_text(question)
-                questions.append(question)
-            print(f"Chromium {messages[-1]!r}: {questions=}, {counts=}, draft={result.get('proposal', {}).get('quote')}", flush=True)
-            outcomes.append((questions, counts))
+                complete = turn == len(messages) - 1
+                count = connection.execute("SELECT count(*) FROM quote_snapshots").fetchone()[0]
+                assert count == index + int(complete)
+                if complete:
+                    assert result == {"receipt": {"work": [expected_work]}}
+                    expect(page.get_by_role("heading", name="Request received")).to_be_visible()
+                    expect(page.get_by_text(expected_work, exact=True)).to_be_visible()
+                    expect(page.get_by_text("Greenview will review", exact=False)).to_be_visible()
+                    expect(page.locator('input[type=password], .total-row')).to_have_count(0)
+                    expect(page.get_by_role("button", name="Approve", exact=False)).to_have_count(0)
+                    expect(page.get_by_text("SG-02", exact=False)).to_have_count(0)
+                else:
+                    question = result["question"]
+                    expect(page.get_by_role("status")).to_contain_text(question)
+                    if messages[:3] == property_request:
+                        assert ("Which service" if turn == 0 else "2,500") in question
+                    else:
+                        assert "mowable lawn" in question
+    print("Customer receipts passed for both property clarifications, Friday garden visits and Emily's 400 sq ft.")
 
-    # Check after exercising all three independent conversations so a loop in one
-    # conversation does not conceal the behavior of the other continuation.
-    for (questions, counts), (messages, _, _) in zip(outcomes, cases):
-        assert counts == [0] * (len(messages) - 1) + [1], (messages, questions, counts)
-        if messages == small_yard:
-            assert all("mowable lawn" in question for question in questions)
-        else:
-            assert "Which service" in questions[0]
-            assert all(word in questions[2].lower() for word in ("2,500", "all", "mowable"))
+
+def staff_review(context, url, key, db):
+    page = context.new_page()
+    page.goto(url + "/staff")
+    expect(page.get_by_role("heading", name="QuoteAI | Greenview staff workspace")).to_be_visible()
+    assert context.request.get(url + "/api/proposals").status == 403
+    page.get_by_label("Local staff review key").fill(key)
+    page.get_by_role("button", name="Unlock workspace").click()
+    rows = page.locator(".request-list button")
+    expect(rows).to_have_count(4)
+    for i, (name, price) in enumerate((("Emily Carter", "$16.00"), ("Sam", "$50.00"), ("Lee", "$16.00"), ("Pat", "$100.00"))):
+        expect(rows.nth(i)).to_contain_text(name)
+        expect(rows.nth(i)).to_contain_text(price)
+    with page.expect_response(lambda r: "/api/proposals/" in r.url) as detail:
+        rows.first.click()
+    p = detail.value.json()
+    path = url + "/api/proposals/" + p["proposal_id"]
+    assert context.request.get(path).status == 403
+    assert context.request.post(path + "/approve", data={"version": p["version"]}).status == 403
+    expect(page.locator(".total-row strong")).to_have_text("$16.00")
+    expect(page.get_by_text("Mow 400 square feet of lawn per visit.", exact=True)).to_be_visible()
+    expect(page.get_by_text("SG-02 ·", exact=False).first).to_be_visible()
+    stage = page.get_by_role("button", name="Stage in local outbox")
+    expect(stage).to_be_disabled()
+    page.get_by_role("button", name="Approve version 1").click()
+    stage.click()
+    expect(page.get_by_text("PDF staged in local outbox", exact=True)).to_be_visible()
+    with page.expect_response(lambda r: r.url.endswith("/versions/1/pdf")) as artifact:
+        page.get_by_role("button", name="Open staged PDF").click()
+    frame = page.get_by_title("Staged proposal PDF")
+    expect(frame).to_be_visible()
+    assert frame.get_attribute("src").startswith("blob:")
+    pdf = artifact.value.body()
+    assert artifact.value.headers["content-type"] == "application/pdf"
+    with pymupdf.open(stream=pdf, filetype="pdf") as doc:
+        text = " ".join(" ".join(p.get_text() for p in doc).split())
+        for content in ("Greenview Services", "Emily Carter", "400 sq ft", "$16.00", "Clippings stay", "v1"):
+            assert content in text, text
+        for private in ("sq_ft", "lawn_mowing", "SG-02"):
+            assert private not in text, text
+    with page.expect_response(lambda r: r.url.endswith("/send")):
+        page.get_by_role("button", name="Retry staging").click()
+    with closing(sqlite3.connect(db)) as connection:
+        assert connection.execute("SELECT version, attachment FROM email_outbox").fetchall() == [(1, pdf)]
+    page.get_by_role("button", name="Back to requests").click()
+    page.get_by_role("button", name="Sam Garden care", exact=False).click()
+    expect(page.get_by_text("SG-04 ·", exact=False).first).to_be_visible()
+    expect(page.get_by_text("VQ-02 ·", exact=False).first).to_be_visible()
+    expect(page.get_by_text("Friday (pending staff confirmation)", exact=False).first).to_be_visible()
+    print("Independent staff context: newest-first SQLite inbox, guarded list/read/approve, $16 per visit, SG-02, "
+          "approved v1, opened matching PDF bytes, one local outbox entry after retry. Friday garden draft verified.")
 
 
 def main():
@@ -105,32 +144,16 @@ def main():
             else:
                 raise RuntimeError("The local API did not become ready")
             with sync_playwright() as engine:
-                browser = engine.chromium.launch()
-                page = browser.new_page()
+                browser = engine.chromium.launch(channel="chromium")
+                customer = browser.new_context()
+                page = customer.new_page()
                 page.goto(url)
-                mowing_clarification(page, db)
-                page.get_by_role("link", name="New request").click()
-                page.get_by_label("Customer name").fill("Emily Carter")
-                page.get_by_label("Customer email").fill("emily@example.com")
-                page.get_by_label("Requested work").fill("How much for two garden visits, and can you come Friday?")
-                page.get_by_role("button", name="Request proposal").click()
-                expect(page.locator(".total-row strong")).to_have_text("$50.00", timeout=60000)
-                expect(page.get_by_text("SG-04 ·", exact=False).first).to_be_visible()
-                expect(page.get_by_text("VQ-02 ·", exact=False).first).to_be_visible()
-                expect(page.get_by_text("Friday (pending staff confirmation)", exact=False)).to_be_visible()
-                page.get_by_label("Local staff review key").fill(key)
-                send = page.get_by_role("button", name="Stage PDF in local outbox")
-                expect(send).to_be_disabled()
-                page.get_by_role("button", name="Approve version 1").click()
-                send.click()
-                expect(page.get_by_text("PDF staged in the local outbox")).to_be_visible()
-                page.get_by_role("button", name="Check delivery receipt").click()
-                expect(page.get_by_role("button", name="Check delivery receipt")).to_be_enabled()
+                customer_requests(page, db)
+                customer.close()
+                staff = browser.new_context()
+                staff_review(staff, url, key, db)
+                staff.close()
                 browser.close()
-            with closing(sqlite3.connect(db)) as connection:
-                rows = connection.execute("SELECT attachment_type, attachment FROM email_outbox").fetchall()
-            assert len(rows) == 1 and rows[0][0] == "application/pdf" and rows[0][1].startswith(b"%PDF-")
-            print("Chromium journey passed: $50, SG-04 and VQ-02, approved v1, one local PDF after retry.")
         finally:
             server.terminate()
             server.wait(timeout=15)

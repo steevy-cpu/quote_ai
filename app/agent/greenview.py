@@ -78,7 +78,7 @@ class GreenviewAgent(QuoteAgent):
                 return (f"Your property is {area:,f} sq. ft. Is all of it mowable grass? "
                         "If only part is grass, how many square feet of mowable lawn should we quote?")
             return {
-                "lawn_mowing": "How many square feet of mowable lawn? Include the measured lawn area and unit.",
+                "lawn_mowing": "How many square feet of mowable lawn would you like us to cut?",
                 "yard_cleanup": "How many agreed hours of yard cleanup? If unknown, staff must estimate them.",
                 "garden_visit": "How many garden visits would you like?",
             }[self.intake.service]

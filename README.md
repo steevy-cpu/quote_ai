@@ -61,9 +61,15 @@ python -m app.backend.pricing data/generated/pricing.sqlite3
 python -m app.web --database data/generated/pricing.sqlite3
 ```
 
-Set a local staff review key at the terminal prompt. Open **http://127.0.0.1:8000/**. The Python process serves the built UI and API, initializes proposal and outbox tables, and starts Jorge’s stdio MCP server with MiniLM and the PDF renderer. Intake uses local rules for one service and an explicit quantity. The optional OpenAI extractor is inactive in this mode; no LLM credential is needed.
+Set a local staff review key at the terminal prompt. Python serves both pages, initializes proposal and outbox tables, and launches the MCP server with the local MiniLM model and PDF renderer. The customer intake uses local rules and needs no LLM credential.
 
-Enter a synthetic name and email and ask “How much for two garden visits, and can you come Friday?” Review the $50 quote and its policy citations, enter your staff key, approve that version, and stage its PDF. Editing the title creates a version requiring fresh approval. The outbox stores the attachment locally. In another terminal, inspect the receipt and PDF signature (`255044462D` is `%PDF-`):
+### Two-window demo
+
+1. Open the [Greenview customer form](http://127.0.0.1:8000/) in one window. Enter a synthetic name and email and request lawn mowing. When asked for the mowable area, reply “Okay it’s 400 square feet.” The receipt summarizes the request. Close this window.
+2. In a separate window, open the [QuoteAI staff workspace](http://127.0.0.1:8000/staff) and unlock it with the terminal key. Open the newest pending request by customer name. Review the $16.00 per-visit draft and SG-02 mowing policy. To revise the title or scope, save a new version before approving it.
+3. Approve the displayed version, choose **Stage in local outbox**, then **Open staged PDF**. **Retry staging** returns the same version’s receipt. The PDF is stored in SQLite. **Lock workspace** clears the browser’s staff key.
+
+Inspect the outbox and PDF signature (`255044462D` is `%PDF-`) in another terminal:
 
 ```sh
 sqlite3 -header -column data/generated/pricing.sqlite3 \
