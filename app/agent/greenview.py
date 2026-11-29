@@ -14,7 +14,7 @@ SERVICES = {
 }
 WORDS = dict(zip("one two three four five six seven eight nine ten".split(), range(1, 11)))
 NUMBER = r"(?<![\w.,-])(" + "|".join(WORDS) + r"|\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)"
-AREA = r"\s*(?:sq\.?\s*ft\.?|square\s+(?:feet|foot))"
+AREA = r"\s*(?:sq\.?\s*ft\.?|squared?\s+(?:feet|foot))"
 MEASURES = {
     "lawn_mowing": NUMBER + AREA + r"\s+(?:of\s+)?(?:measured\s+)?(?:mowable\s+)?(?:lawn|grass)\b",
     "yard_cleanup": NUMBER + r"\s+(?:agreed\s+)?hours?\b",
@@ -35,14 +35,19 @@ class GreenviewExtractor:
             result["target_date"] = day.group().title()
         if len(matches) > 1:
             return result
+        awaiting_quantity = bool(current.service and not current.quantity)
+        if awaiting_quantity and matches and matches[0] != current.service:
+            # A quantity for a different service cannot answer the pending question.
+            return result
         service = matches[0] if matches else current.service
         if service:
             result["service"] = service
             amounts = re.findall(MEASURES[service], message)
-            if current.service == service and not amounts:
-                # A direct answer to the unit-specific clarification can omit the service.
+            if awaiting_quantity and not amounts:
+                # Keep the whole-answer check: a qualified lot size is not a lawn measurement.
                 unit = {"lawn_mowing": AREA, "yard_cleanup": r"\s+hours?", "garden_visit": r"\s+visits?"}[service]
-                answer = re.fullmatch(NUMBER + "(?:" + unit + r")?[.!]?", message.strip())
+                reply = re.sub(r"^(?:ok(?:ay)?|yes|sure)\b[\s,]*", "", message.strip())
+                answer = re.fullmatch(NUMBER + "(?:" + unit + r")?[.!]?", reply)
                 if answer:
                     amounts = [answer.group(1)]
             if len(amounts) == 1:
@@ -56,7 +61,10 @@ class GreenviewAgent(QuoteAgent):
     def _build_proposal(self):
         """Jorge stores the draft scope, quote snapshot and citations in separate fields."""
         intake = self.intake
-        scope = f"{intake.quantity} {UNITS[intake.service]} of {intake.service.replace('_', ' ')}."
+        if intake.service == "lawn_mowing":
+            scope = f"Mow {intake.quantity} square feet of lawn per visit."
+        else:
+            scope = f"{intake.quantity} {UNITS[intake.service]} of {intake.service.replace('_', ' ')}."
         if intake.target_date:
             scope += f" Requested day: {intake.target_date} (pending staff confirmation)."
         return scope

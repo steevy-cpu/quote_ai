@@ -79,3 +79,28 @@ class BrowserAPIJourney(unittest.TestCase):
         duplicate = self.intake(first, "One-time mowing of 2,500 sq. ft. of mowable lawn")["proposal"]
         self.assertEqual(duplicate, p)
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM quote_snapshots").fetchone()[0], 1)
+
+    def test_short_mowing_measurements(self):
+        initial = "How much do you guys charge people for a regular lawn mowing service. My yard is really small."
+        for count, answer in enumerate(("400 sq ft", "400 square feet", "400 squared feet", "okay 400 square feet.")):
+            with self.subTest(answer=answer):
+                self.request_id = str(uuid4())
+                messages = [initial]
+                for reply in ("okay, but it is really small.", answer):
+                    self.assertIn("square feet of mowable lawn", self.intake(*messages)["question"])
+                    self.assertEqual(self.db.execute("SELECT COUNT(*) FROM quote_snapshots").fetchone()[0], count)
+                    messages.append(reply)
+                draft = self.intake(*messages)["proposal"]
+                line, = draft["quote"]["items"]
+                self.assertEqual((line["service_id"], line["quantity"], line["unit"]), ("lawn_mowing", "400", "sq_ft"))
+                self.assertEqual(draft["quote"]["total_cents"], 1600)
+                self.assertIn("SG-02", [c["chunk_id"] for c in draft["citations"]])
+                self.assertEqual(self.intake(*messages)["proposal"]["proposal_id"], draft["proposal_id"])
+                self.assertEqual(self.db.execute("SELECT COUNT(*) FROM quote_snapshots").fetchone()[0], count + 1)
+
+    def test_conflicting_replies_leave_mowing_quantity_open(self):
+        messages = ["Lawn mowing please"]
+        for reply in ("My entire lot is 400 square feet.", "400 hours", "Two garden visits"):
+            messages.append(reply)
+            self.assertIn("square feet of mowable lawn", self.intake(*messages)["question"])
+            self.assertEqual(self.db.execute("SELECT COUNT(*) FROM quote_snapshots").fetchone()[0], 0)

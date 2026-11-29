@@ -45,6 +45,7 @@ def mowing_clarification(page, db):
         assert len(set(request_ids)) == 1
         assert "proposal" in result, f"After the measured answer: {result}; pricing snapshots: {snapshots()}"
         expect(page.locator(".total-row strong")).to_have_text("$16.00")
+        expect(page.get_by_text("Mow 400 square feet of lawn per visit.", exact=True)).to_be_visible()
         expect(page.get_by_role("cell", name="400 sq_ft", exact=True)).to_be_visible()
         expect(page.get_by_text("SG-02 ·", exact=False).first).to_be_visible()
         assert snapshots() == 1
@@ -53,10 +54,10 @@ def mowing_clarification(page, db):
         page.get_by_label("Customer name").fill("Emily Carter")
         page.get_by_label("Customer email").fill("emily@example.com")
         messages.clear()
-        result = submit("Requested work", "Request proposal", "landscaping for a 2,500 sq. ft. property")
+        submit("Requested work", "Request proposal", "landscaping for a 2,500 sq. ft. property")
         assert request_ids[-1] != request_ids[0]
         expect(page.get_by_role("status")).to_contain_text("Which service")
-        result = submit("Clarification", "Submit clarification", "Lawn mowing")
+        submit("Clarification", "Submit clarification", "Lawn mowing")
         expect(page.get_by_role("status")).to_contain_text("square feet of mowable lawn")
         assert snapshots() == 1
     print("Chromium mowing: snapshots 0, 0, 1; 400 sq_ft, $16.00, SG-02; new request cleared intake.")
@@ -91,7 +92,7 @@ def main():
                 page.get_by_label("Customer name").fill("Emily Carter")
                 page.get_by_label("Customer email").fill("emily@example.com")
                 mowing_clarification(page, db)
-                page.goto(url)
+                page.get_by_role("link", name="New request").click()
                 page.get_by_label("Customer name").fill("Emily Carter")
                 page.get_by_label("Customer email").fill("emily@example.com")
                 page.get_by_label("Requested work").fill("How much for two garden visits, and can you come Friday?")

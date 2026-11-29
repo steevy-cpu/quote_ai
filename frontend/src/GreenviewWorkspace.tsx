@@ -81,7 +81,7 @@ export default function GreenviewWorkspace() {
   return <main className="content connected">
     <header className="page-header"><div><p className="eyebrow">GREENVIEW SERVICES</p>
       <h1>{proposal ? 'Proposal review' : 'Request a quote'}</h1></div>
-      {proposal && <a className="btn btn-secondary" href={window.location.pathname}>New request</a>}
+      {(proposal || question) && <a className="btn btn-secondary" href={window.location.pathname}>New request</a>}
     </header>
     {error && <div role="alert"><InfoBox title="Request needs attention" tone="red">{error}</InfoBox></div>}
     {!proposal ? <SectionCard title="Customer request" icon={<ClipboardList size={18}/>}>
@@ -90,7 +90,7 @@ export default function GreenviewWorkspace() {
           <Field label="Customer email" required><input required type="email" value={email} onChange={e => setEmail(e.target.value)} /></Field></div>
         {history.map((m, i) => <p key={i}>{m}</p>)}
         {question && <div role="status"><InfoBox title="Clarification needed">{question}</InfoBox></div>}
-        <Field label={question ? 'Clarification' : 'Requested work'} required hint="Local rule-based intake. Include the service, quantity and unit."><textarea required rows={4} maxLength={2500} value={message} onChange={e => setMessage(e.target.value)} /></Field>
+        <Field label={question ? 'Clarification' : 'Requested work'} required hint={question ? undefined : 'Local rule-based intake. Include the service, quantity and unit.'}><textarea required rows={4} maxLength={2500} value={message} onChange={e => setMessage(e.target.value)} /></Field>
         <button className="btn btn-primary" disabled={busy}>{busy ? 'Checking request…' : question ? 'Submit clarification' : 'Request proposal'}</button>
       </form>
     </SectionCard> : <>
