@@ -2,6 +2,8 @@
 
 QuoteAI is an AI quote and proposal generator for service businesses. It will use MCP, RAG, and an agentic workflow to find company information, look up pricing, and help create customer proposals.
 
+![QuoteAI staff dashboard showing customer requests, review status, and the local outbox](https://raw.githubusercontent.com/steevy-cpu/quote_ai/69d8cd9d16d4a6bd382eb181004f6e1197319fbb/docs/images/staff-dashboard.png)
+
 ## Team
 
 | Person | Responsibility | Folder |
