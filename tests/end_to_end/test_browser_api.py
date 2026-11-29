@@ -47,8 +47,8 @@ class BrowserAPIJourney(unittest.TestCase):
         self.assertEqual(act("approve", 1).json()["proposal"]["status"], "approved")
         revised = act("edit", 1, title="Spring garden visits").json()["proposal"]
         self.assertEqual((revised["version"], revised["status"]), (2, "drafting"))
-        for version in (1, 2):
-            self.assertEqual(act("send", version).json()["error"]["code"], "delivery_not_eligible")
+        self.assertEqual(act("send", 1).json()["error"]["code"], "version_conflict")
+        self.assertEqual(act("send", 2).json()["error"]["code"], "delivery_not_eligible")
         self.assertEqual(act("approve", 1).json()["error"]["code"], "version_conflict")
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM email_outbox").fetchone()[0], 0)
         self.assertEqual(act("approve", 2).json()["proposal"]["status"], "approved")
@@ -62,6 +62,10 @@ class BrowserAPIJourney(unittest.TestCase):
             text = " ".join(page.get_text() for page in doc)
             for value in ("Spring garden visits", p["proposal_id"], "v2", "$50.00", "SG-04", "VQ-02"):
                 self.assertIn(value, text)
+        self.assertEqual(act("edit", 2, title="Updated garden visit proposal").json()["proposal"]["version"], 3)
+        self.assertEqual(act("send", 2).json()["error"]["code"], "version_conflict")
+        self.assertEqual(act("send", 3).json()["error"]["code"], "delivery_not_eligible")
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM email_outbox").fetchone()[0], 1)
 
     def test_clarification_before_pricing(self):
         first = "I need landscaping for a 2,500 sq. ft. property"

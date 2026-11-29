@@ -53,6 +53,14 @@ class GreenviewExtractor:
 
 
 class GreenviewAgent(QuoteAgent):
+    def _build_proposal(self):
+        """Jorge stores the draft scope, quote snapshot and citations in separate fields."""
+        intake = self.intake
+        scope = f"{intake.quantity} {UNITS[intake.service]} of {intake.service.replace('_', ' ')}."
+        if intake.target_date:
+            scope += f" Requested day: {intake.target_date} (pending staff confirmation)."
+        return scope
+
     def next_question(self):
         missing = self.missing()
         if missing and missing[0] == "service":

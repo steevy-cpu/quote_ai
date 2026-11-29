@@ -20,7 +20,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from app.agent.greenview import GreenviewAgent, GreenviewExtractor, GreenviewPorts, UNITS
+from app.agent.greenview import GreenviewAgent, GreenviewExtractor, GreenviewPorts
 from app.agent.workflow import NoSupportingPassages
 from app.backend import approval, delivery, pricing, proposals
 
@@ -124,15 +124,12 @@ async def draft(request, snapshot, messages):
         if question:
             return JSONResponse({"state": agent.state.value, "question": question})
         evidence_query = agent.intake.service.replace("_", " ") + " " + messages[-1]
-        await anyio.to_thread.run_sync(lambda: agent.prepare_draft(evidence_query=evidence_query))
+        scope = await anyio.to_thread.run_sync(lambda: agent.prepare_draft(evidence_query=evidence_query))
     except NoSupportingPassages as exc:
         raise Problem("no_supporting_passages", str(exc), 422) from exc
     except ValueError as exc:
         raise Problem("invalid_intake", str(exc)) from exc
     i = agent.intake
-    scope = f"{i.quantity} {UNITS[i.service]} of {i.service.replace('_', ' ')}."
-    if i.target_date:
-        scope += f" Requested day: {i.target_date} (pending staff confirmation)."
     saved = await call(request, "save_proposal", {
         "request_id": agent.request_id, "quote_id": agent.pricing.quote_id,
         "title": i.service.replace("_", " ").capitalize(), "scope": scope, "exclusions": [],
@@ -166,8 +163,13 @@ async def change_proposal(request):
         fields = {key: current[key] for key in ("request_id", "quote_id", "scope", "exclusions", "citations")}
         await call(request, "save_proposal", dict(fields, proposal_id=pid, expected_version=version, title=title))
     else:
+        # A retry may reuse the current version's receipt. An old browser tab
+        # must never present a prior version's receipt as the current delivery.
+        latest = await call(request, "get_proposal", {"proposal_id": pid})
+        if latest["version"] != version:
+            raise Problem("version_conflict", "Reload and review the current proposal version.", 409)
         result = await anyio.to_thread.run_sync(ports_for(request).deliver_version, pid, version)
-        return JSONResponse({"delivery": result, "proposal": await call(request, "get_proposal", {"proposal_id": pid})})
+        return JSONResponse({"delivery": result, "proposal": await call(request, "get_proposal", target)})
     return JSONResponse({"proposal": await call(request, "get_proposal", {"proposal_id": pid})})
 
 
