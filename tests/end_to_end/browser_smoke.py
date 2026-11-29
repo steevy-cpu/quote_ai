@@ -100,10 +100,11 @@ def staff_review(context, url, key, db):
     frame = page.get_by_title("Staged proposal PDF")
     expect(frame).to_be_visible()
     assert frame.get_attribute("src").startswith("blob:")
-    pdf = artifact.value.body()
     assert artifact.value.headers["content-type"] == "application/pdf"
     viewer_bytes = frame.evaluate("async el => Array.from(new Uint8Array(await (await fetch(el.src)).arrayBuffer()))")
-    assert bytes(viewer_bytes) == pdf
+    pdf = bytes(viewer_bytes)
+    attachment = context.request.get(path + "/versions/1/pdf", headers={"X-Review-Key": key})
+    assert attachment.ok and attachment.body() == pdf, "Viewer differs from the authenticated PDF download"
     with pymupdf.open(stream=pdf, filetype="pdf") as doc:
         text = " ".join(" ".join(p.get_text() for p in doc).split())
         for content in ("Greenview Services", "Emily Carter", "400 sq ft", "$16.00", "Clippings stay", "v1"):
