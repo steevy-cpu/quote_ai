@@ -17,50 +17,69 @@ from playwright.sync_api import expect, sync_playwright
 
 
 def mowing_clarification(page, db):
-    messages = []
-    request_ids = []
-
-    def submit(label, button, message):
-        messages.append(message)
-        page.get_by_label(label).fill(message)
-        with page.expect_response(lambda r: r.url.endswith("/api/intake"), timeout=60000) as response:
-            page.get_by_role("button", name=button).click()
-        payload = response.value.request.post_data_json
-        assert payload["messages"] == messages
-        request_ids.append(payload["request_id"])
-        assert response.value.ok, response.value.text()
-        return response.value.json()
-
+    small_yard = [
+        "How much do you guys charge people for a regular lawn mowing service? My yard is really small.",
+        "Okay, but it is really small.",
+        "Okay it's 400 square feet.",
+    ]
+    property_area = [
+        "I need landscaping for a 2,500 sq. ft. property.",
+        "Lawn mowing",
+        "okay, 2,500 sq. ft. property.",
+    ]
+    cases = [
+        (small_yard, "400", "$16.00"),
+        (property_area + ["yes, all of it"], "2500", "$100.00"),
+        (property_area + ["only 400 square feet is grass"], "400", "$16.00"),
+    ]
+    outcomes = []
+    request_ids = set()
     with closing(sqlite3.connect(db)) as connection:
         def snapshots():
             return connection.execute("SELECT COUNT(*) FROM quote_snapshots").fetchone()[0]
 
-        initial = "How much do you guys charge people for a regular lawn mowing service. My yard is really small."
-        result = submit("Requested work", "Request proposal", initial)
-        for reply in ("okay, but it is really small.", "okay 400 square feet."):
-            assert "square feet of mowable lawn" in result["question"]
-            expect(page.get_by_role("status")).to_contain_text(result["question"])
-            assert snapshots() == 0
-            result = submit("Clarification", "Submit clarification", reply)
-        assert len(set(request_ids)) == 1
-        assert "proposal" in result, f"After the measured answer: {result}; pricing snapshots: {snapshots()}"
-        expect(page.locator(".total-row strong")).to_have_text("$16.00")
-        expect(page.get_by_text("Mow 400 square feet of lawn per visit.", exact=True)).to_be_visible()
-        expect(page.get_by_role("cell", name="400 sq_ft", exact=True)).to_be_visible()
-        expect(page.get_by_text("SG-02 ·", exact=False).first).to_be_visible()
-        assert snapshots() == 1
+        for messages, quantity, total in cases:
+            if outcomes:
+                page.get_by_role("link", name="New request").click()
+            page.get_by_label("Customer name").fill("Emily Carter")
+            page.get_by_label("Customer email").fill("emily@example.com")
+            before = snapshots()
+            questions, counts = [], []
+            for index, message in enumerate(messages):
+                page.get_by_label("Clarification" if index else "Requested work").fill(message)
+                with page.expect_response(lambda r: r.url.endswith("/api/intake"), timeout=60000) as response:
+                    page.get_by_role("button", name="Submit clarification" if index else "Request proposal").click()
+                payload = response.value.request.post_data_json
+                assert payload["messages"] == messages[:index + 1]
+                if index == 0:
+                    request_id = payload["request_id"]
+                    assert request_id not in request_ids
+                    request_ids.add(request_id)
+                assert payload["request_id"] == request_id
+                assert response.value.ok, response.value.text()
+                result = response.value.json()
+                counts.append(snapshots() - before)
+                if "proposal" in result:
+                    expect(page.locator(".total-row strong")).to_have_text(total)
+                    expect(page.get_by_role("cell", name=f"{quantity} sq_ft", exact=True)).to_be_visible()
+                    expect(page.get_by_text(f"Mow {quantity} square feet of lawn per visit.", exact=True)).to_be_visible()
+                    expect(page.get_by_text("SG-02 ·", exact=False).first).to_be_visible()
+                    break
+                question = result["question"]
+                expect(page.get_by_role("status")).to_contain_text(question)
+                questions.append(question)
+            print(f"Chromium {messages[-1]!r}: {questions=}, {counts=}, draft={result.get('proposal', {}).get('quote')}", flush=True)
+            outcomes.append((questions, counts))
 
-        page.get_by_role("link", name="New request").click()
-        page.get_by_label("Customer name").fill("Emily Carter")
-        page.get_by_label("Customer email").fill("emily@example.com")
-        messages.clear()
-        submit("Requested work", "Request proposal", "landscaping for a 2,500 sq. ft. property")
-        assert request_ids[-1] != request_ids[0]
-        expect(page.get_by_role("status")).to_contain_text("Which service")
-        submit("Clarification", "Submit clarification", "Lawn mowing")
-        expect(page.get_by_role("status")).to_contain_text("square feet of mowable lawn")
-        assert snapshots() == 1
-    print("Chromium mowing: snapshots 0, 0, 1; 400 sq_ft, $16.00, SG-02; new request cleared intake.")
+    # Check after exercising all three independent conversations so a loop in one
+    # conversation does not conceal the behavior of the other continuation.
+    for (questions, counts), (messages, _, _) in zip(outcomes, cases):
+        assert counts == [0] * (len(messages) - 1) + [1], (messages, questions, counts)
+        if messages == small_yard:
+            assert all("mowable lawn" in question for question in questions)
+        else:
+            assert "Which service" in questions[0]
+            assert all(word in questions[2].lower() for word in ("2,500", "all", "mowable"))
 
 
 def main():
@@ -89,8 +108,6 @@ def main():
                 browser = engine.chromium.launch()
                 page = browser.new_page()
                 page.goto(url)
-                page.get_by_label("Customer name").fill("Emily Carter")
-                page.get_by_label("Customer email").fill("emily@example.com")
                 mowing_clarification(page, db)
                 page.get_by_role("link", name="New request").click()
                 page.get_by_label("Customer name").fill("Emily Carter")
