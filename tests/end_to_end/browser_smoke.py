@@ -16,6 +16,52 @@ from urllib.request import urlopen
 from playwright.sync_api import expect, sync_playwright
 
 
+def mowing_clarification(page, db):
+    messages = []
+    request_ids = []
+
+    def submit(label, button, message):
+        messages.append(message)
+        page.get_by_label(label).fill(message)
+        with page.expect_response(lambda r: r.url.endswith("/api/intake"), timeout=60000) as response:
+            page.get_by_role("button", name=button).click()
+        payload = response.value.request.post_data_json
+        assert payload["messages"] == messages
+        request_ids.append(payload["request_id"])
+        assert response.value.ok, response.value.text()
+        return response.value.json()
+
+    with closing(sqlite3.connect(db)) as connection:
+        def snapshots():
+            return connection.execute("SELECT COUNT(*) FROM quote_snapshots").fetchone()[0]
+
+        initial = "How much do you guys charge people for a regular lawn mowing service. My yard is really small."
+        result = submit("Requested work", "Request proposal", initial)
+        for reply in ("okay, but it is really small.", "okay 400 square feet."):
+            assert "square feet of mowable lawn" in result["question"]
+            expect(page.get_by_role("status")).to_contain_text(result["question"])
+            assert snapshots() == 0
+            result = submit("Clarification", "Submit clarification", reply)
+        assert len(set(request_ids)) == 1
+        assert "proposal" in result, f"After the measured answer: {result}; pricing snapshots: {snapshots()}"
+        expect(page.locator(".total-row strong")).to_have_text("$16.00")
+        expect(page.get_by_role("cell", name="400 sq_ft", exact=True)).to_be_visible()
+        expect(page.get_by_text("SG-02 ·", exact=False).first).to_be_visible()
+        assert snapshots() == 1
+
+        page.get_by_role("link", name="New request").click()
+        page.get_by_label("Customer name").fill("Emily Carter")
+        page.get_by_label("Customer email").fill("emily@example.com")
+        messages.clear()
+        result = submit("Requested work", "Request proposal", "landscaping for a 2,500 sq. ft. property")
+        assert request_ids[-1] != request_ids[0]
+        expect(page.get_by_role("status")).to_contain_text("Which service")
+        result = submit("Clarification", "Submit clarification", "Lawn mowing")
+        expect(page.get_by_role("status")).to_contain_text("square feet of mowable lawn")
+        assert snapshots() == 1
+    print("Chromium mowing: snapshots 0, 0, 1; 400 sq_ft, $16.00, SG-02; new request cleared intake.")
+
+
 def main():
     root = Path(__file__).resolve().parents[2]
     with tempfile.TemporaryDirectory() as temp, closing(socket.socket()) as sock:
@@ -41,6 +87,10 @@ def main():
             with sync_playwright() as engine:
                 browser = engine.chromium.launch()
                 page = browser.new_page()
+                page.goto(url)
+                page.get_by_label("Customer name").fill("Emily Carter")
+                page.get_by_label("Customer email").fill("emily@example.com")
+                mowing_clarification(page, db)
                 page.goto(url)
                 page.get_by_label("Customer name").fill("Emily Carter")
                 page.get_by_label("Customer email").fill("emily@example.com")
