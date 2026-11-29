@@ -28,8 +28,9 @@ REQUEST = object_schema({
     "request_id": TEXT,
     "customer_name": TEXT,
     "customer_email": TEXT,
+    "service_address": TEXT,
     "message": TEXT,
-})
+}, ["schema_version", "request_id", "customer_name", "customer_email", "message"])
 SAVE_SCHEMA = object_schema({
     "request_id": TEXT,
     "quote_id": TEXT,

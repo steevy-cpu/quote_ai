@@ -47,8 +47,11 @@ def render_pdf(proposal):
     identity = f"{proposal['proposal_id']} / v{proposal['version']}"
     parts = [
         "<h1>Greenview Services</h1>", f"<p>Prepared for {escape(customer)}</p>",
-        f"<h2>{escape(proposal['title'])}</h2>",
     ]
+    address = proposal["customer_request"].get("service_address")
+    if address:
+        parts.append(f"<p>Service address: {escape(address)}</p>")
+    parts.append(f"<h2>{escape(proposal['title'])}</h2>")
     for item in quote["items"]:
         parts.append(f"<p>{escape(work_description(item))} &mdash; {money(item['line_total_cents'])}</p>")
     parts.append(f"<p><b>Total ({escape(quote['currency'])}): {money(quote['total_cents'])}</b></p>")

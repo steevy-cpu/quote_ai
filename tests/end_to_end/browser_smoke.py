@@ -35,12 +35,15 @@ def customer_requests(page, db):
             expect(page.get_by_role("heading", name="What can we help you with?")).to_be_visible()
             page.get_by_label("Customer name").fill(name)
             page.get_by_label("Customer email").fill("customer@example.com")
+            address = "400 Cedar Lane" if name == "Emily Carter" else ""
+            page.get_by_label("Service address").fill(address)
             for turn, message in enumerate(messages):
                 page.get_by_label("Clarification" if turn else "Requested work").fill(message)
                 with page.expect_response(lambda r: r.url.endswith("/api/intake"), timeout=60000) as response:
                     page.get_by_role("button", name="Submit clarification" if turn else "Submit request").click()
                 payload = response.value.request.post_data_json
                 assert payload["messages"] == messages[:turn + 1]
+                assert payload["service_address"] == address
                 if not turn:
                     request_id = payload["request_id"]
                     assert request_id not in request_ids
@@ -84,6 +87,9 @@ def staff_review(context, url, key, db):
     with page.expect_response(lambda r: "/api/proposals/" in r.url) as detail:
         rows.first.click()
     p = detail.value.json()
+    assert p["customer_request"]["service_address"] == "400 Cedar Lane"
+    assert "Cedar Lane" not in p["customer_request"]["message"]
+    expect(page.get_by_text("Service address: 400 Cedar Lane", exact=True)).to_be_visible()
     path = url + "/api/proposals/" + p["proposal_id"]
     assert context.request.get(path).status == 403
     assert context.request.post(path + "/approve", data={"version": p["version"]}).status == 403
@@ -107,7 +113,7 @@ def staff_review(context, url, key, db):
     assert attachment.ok and attachment.body() == pdf, "Viewer differs from the authenticated PDF download"
     with pymupdf.open(stream=pdf, filetype="pdf") as doc:
         text = " ".join(" ".join(p.get_text() for p in doc).split())
-        for content in ("Greenview Services", "Emily Carter", "400 sq ft", "$16.00", "Clippings stay", "v1"):
+        for content in ("Greenview Services", "Emily Carter", "400 Cedar Lane", "400 sq ft", "$16.00", "Clippings stay", "v1"):
             assert content in text, text
         for private in ("sq_ft", "lawn_mowing", "SG-02"):
             assert private not in text, text

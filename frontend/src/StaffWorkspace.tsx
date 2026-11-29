@@ -9,7 +9,7 @@ type Summary = {
 type Item = { service_id: string; quantity: string; unit: string; unit_price_cents: number; line_total_cents: number };
 type Proposal = {
   proposal_id: string; version: number; status: string; title: string; scope: string; exclusions: string[];
-  customer_request: { customer_name: string; customer_email: string; message: string };
+  customer_request: { customer_name: string; customer_email: string; service_address?: string; message: string };
   citations: { chunk_id: string; source: string; text: string }[];
   quote: { items: Item[]; currency: string; total_cents: number };
 };
@@ -88,6 +88,7 @@ function DraftReview({ initial, staffKey, back }: { initial: Proposal; staffKey:
     {error && <p role="alert">{error}</p>}
     <SectionCard title={p.title} aside={<Badge>{statusLabel(p.status)}</Badge>}>
       <p>{p.customer_request.customer_name} · {p.customer_request.customer_email}</p>
+      {p.customer_request.service_address && <p>Service address: {p.customer_request.service_address}</p>}
       <p>Proposal {p.proposal_id} · Version {p.version}</p><p>{p.scope}</p>
       <details><summary>Original request</summary><p className="request-message">{p.customer_request.message}</p></details>
       <table className="connected-items"><thead><tr><th>Service</th><th>Quantity</th><th>Unit price</th><th>Amount</th></tr></thead>

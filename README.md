@@ -65,7 +65,7 @@ Set a local staff review key at the terminal prompt. Python serves both pages, i
 
 ### Two-window demo
 
-1. Open the [Greenview customer form](http://127.0.0.1:8000/) in one window. Enter a synthetic name and email and request lawn mowing. When asked for the mowable area, reply “Okay it’s 400 square feet.” The receipt summarizes the request. Close this window.
+1. Open the [Greenview customer form](http://127.0.0.1:8000/) in one window. Enter a synthetic name and email and request lawn mowing. The optional service address appears in staff review and on the approved PDF. When asked for the mowable area, reply “Okay it’s 400 square feet.” The receipt summarizes the request. Close this window.
 2. In a separate window, open the [QuoteAI staff workspace](http://127.0.0.1:8000/staff) and unlock it with the terminal key. Open the newest pending request by customer name. Review the $16.00 per-visit draft and SG-02 mowing policy. To revise the title or scope, save a new version before approving it.
 3. Approve the displayed version, choose **Stage in local outbox**, then **Open staged PDF**. **Retry staging** returns the same version’s receipt. The PDF is stored in SQLite. **Lock workspace** clears the browser’s staff key.
 

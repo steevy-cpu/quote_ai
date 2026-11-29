@@ -117,6 +117,11 @@ async def intake(request: Request):
         raise Problem("invalid_input", "The request ID must be a UUID.") from exc
     snapshot = {"schema_version": "0.1", "request_id": request_id, "customer_name": name,
                 "customer_email": email, "message": "\n".join(messages)}
+    address = data.get("service_address", "")
+    if not isinstance(address, str):
+        raise Problem("invalid_input", "Enter the service address as text.")
+    if address.strip():
+        snapshot["service_address"] = text_field(address, "a service address")
     async with request.app.state.intake_lock:
         with closing(sqlite3.connect(request.app.state.database)) as db:
             saved = db.execute("SELECT proposal_id FROM proposal_versions WHERE request_id=? LIMIT 1",

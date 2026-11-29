@@ -25,20 +25,47 @@ class BrowserAPIJourney(unittest.TestCase):
         self.staff = {"X-Review-Key": key}
         self.request_id = str(uuid4())
 
-    def intake(self, *messages):
-        r = self.client.post("/api/intake", json={"request_id": self.request_id, "name": "Emily Carter", "email": "emily@example.com",
-                                                  "messages": list(messages)})
+    def intake(self, *messages, service_address=None):
+        data = {"request_id": self.request_id, "name": "Emily Carter", "email": "emily@example.com",
+                "messages": list(messages)}
+        if service_address is not None:
+            data["service_address"] = service_address
+        r = self.client.post("/api/intake", json=data)
         self.assertTrue(r.is_success, r.text)
         return r.json()
 
-    def read_draft(self, *messages):
-        result = self.intake(*messages)
+    def read_draft(self, *messages, service_address=None):
+        result = self.intake(*messages, service_address=service_address)
         self.assertEqual(set(result), {"receipt"})
         self.assertEqual(set(result["receipt"]), {"work"})
         rows = self.client.get("/api/proposals", headers=self.staff).json()["requests"]
         p = self.client.get("/api/proposals/" + rows[0]["proposal_id"], headers=self.staff).json()
         self.assertEqual(p["request_id"], self.request_id)
         return p
+
+    def test_service_address_is_separate_from_pricing_and_messages(self):
+        messages = ["I need lawn mowing.", "Okay it’s 600 square feet."]
+        quotes = []
+        for count, address in enumerate((None, "400 Cedar Lane")):
+            self.request_id = str(uuid4())
+            self.assertIn("mowable lawn", self.intake(messages[0], service_address=address)["question"])
+            self.assertEqual(self.db.execute("SELECT count(*) FROM quote_snapshots").fetchone()[0], count)
+            p = self.read_draft(*messages, service_address=address)
+            self.assertEqual(p["customer_request"].get("service_address"), address)
+            self.assertEqual(p["customer_request"]["message"], "\n".join(messages))
+            quotes.append(p["quote"]["items"])
+            self.assertEqual(p["quote"]["total_cents"], 2400)
+            url = "/api/proposals/" + p["proposal_id"]
+            for action in ("approve", "send"):
+                self.assertTrue(self.client.post(url + "/" + action, headers=self.staff, json={"version": 1}).is_success)
+            pdf = self.client.get(url + "/versions/1/pdf", headers=self.staff)
+            with pymupdf.open(stream=pdf.content, filetype="pdf") as doc:
+                text = " ".join(page.get_text() for page in doc)
+                if address:
+                    self.assertIn("Service address: " + address, text)
+                else:
+                    self.assertNotIn("Service address", text)
+        self.assertEqual(quotes[0], quotes[1])
 
     def test_garden_review_retry_revision_and_pdf(self):
         p = self.read_draft("How much for two garden visits, and can you come Friday?")

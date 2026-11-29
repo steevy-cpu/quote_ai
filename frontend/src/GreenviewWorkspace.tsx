@@ -6,6 +6,7 @@ import { api } from './connectedApi';
 export default function GreenviewWorkspace() {
   const [requestId] = useState(() => crypto.randomUUID());
   const [name, setName] = useState(''), [email, setEmail] = useState('');
+  const [address, setAddress] = useState('');
   const [history, setHistory] = useState<string[]>([]), [message, setMessage] = useState('');
   const [question, setQuestion] = useState(''), [work, setWork] = useState<string[] | null>(null);
   const [busy, setBusy] = useState(false), [error, setError] = useState('');
@@ -15,7 +16,7 @@ export default function GreenviewWorkspace() {
     setBusy(true); setError('');
     const messages = [...history, message];
     try {
-      const result = await api('/api/intake', undefined, { request_id: requestId, name, email, messages });
+      const result = await api('/api/intake', undefined, { request_id: requestId, name, email, service_address: address, messages });
       if (result.receipt) setWork(result.receipt.work);
       else {
         setHistory(messages); setQuestion(result.question); setMessage('');
@@ -36,6 +37,9 @@ export default function GreenviewWorkspace() {
     </SectionCard> : <SectionCard><form onSubmit={submit} className="connected-form">
       <div className="field-grid"><Field label="Customer name" required><input autoComplete="name" required value={name} onChange={e => setName(e.target.value)} /></Field>
         <Field label="Customer email" required><input autoComplete="email" required type="email" value={email} onChange={e => setEmail(e.target.value)} /></Field></div>
+      <Field label="Service address" hint="Where would you like the work done? You can leave this blank for an estimate.">
+        <input autoComplete="street-address" maxLength={2500} value={address} onChange={e => setAddress(e.target.value)}/>
+      </Field>
       {history.map((m, i) => <p key={i}>{m}</p>)}
       {question && <div role="status"><InfoBox title="A question about your request">{question}</InfoBox></div>}
       <Field label={question ? 'Clarification' : 'Requested work'} required>
