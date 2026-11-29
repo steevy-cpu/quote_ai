@@ -47,6 +47,7 @@ export default function GreenviewWorkspace() {
           placeholder={question ? undefined : 'For example, I’d like someone to mow my lawn before the weekend.'}/>
       </Field>
       <button className="btn btn-primary" disabled={busy}>{busy ? 'Submitting…' : question ? 'Submit clarification' : 'Submit request'}</button>
+      <footer className="form-credit">Powered by QuoteAI</footer>
     </form></SectionCard>}
   </main>;
 }

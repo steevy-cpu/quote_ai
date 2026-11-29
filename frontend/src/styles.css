@@ -339,6 +339,7 @@ h1,h2,h3,p { margin: 0; }
 .content.customer-workspace { max-width: 760px; }
 .greenview-brand { display: flex; align-items: center; gap: 8px; color: #24614a; }
 .customer-workspace .btn-primary { background: #24614a; color: #fff; }
+.customer-workspace .form-credit { color: #526476; font-size: 0.8125rem; text-align: center; }
 .inbox-refresh { margin-bottom: 16px; }
 .request-list { list-style: none; margin: 0; padding: 0; }
 .request-list li + li { border-top: 1px solid var(--line); }
