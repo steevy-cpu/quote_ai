@@ -1,0 +1,9 @@
+{
+  "description": "Synthetic QuoteAI university demo rates. Fictional and unverified.",
+  "pricing_version": 1,
+  "rates": [
+    {"service_id": "lawn_mowing", "unit": "sq_ft", "unit_price_cents": 4},
+    {"service_id": "yard_cleanup", "unit": "hour", "unit_price_cents": 3500},
+    {"service_id": "garden_visit", "unit": "visit", "unit_price_cents": 2500}
+  ]
+}
