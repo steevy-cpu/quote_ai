@@ -62,8 +62,9 @@ class BrowserAPIJourney(unittest.TestCase):
             with pymupdf.open(stream=pdf.content, filetype="pdf") as doc:
                 text = " ".join(page.get_text() for page in doc)
                 if address:
-                    self.assertIn("Service address: " + address, text)
+                    self.assertIn(address, text)
                 else:
+                    self.assertNotIn("400 Cedar Lane", text)
                     self.assertNotIn("Service address", text)
         self.assertEqual(quotes[0], quotes[1])
 
@@ -101,8 +102,10 @@ class BrowserAPIJourney(unittest.TestCase):
             text = " ".join(unicodedata.normalize("NFKC", " ".join(page.get_text() for page in doc)).split())
             for private in ("SG-04", "VQ-02", "garden_visit", "Company policy references"):
                 self.assertNotIn(private, text)
-            for value in ("Spring garden visits", "Emily Carter", "front beds", p["proposal_id"], "v2", "$50.00",
-                          "2 visits", "Plant purchases and installation", "confirm the appointment separately"):
+            self.assertNotIn("Estimated total per visit", text)
+            for value in ("Estimated total: $50.00", "$25.00 per visit", "Spring garden visits", "Emily Carter",
+                          "front beds", p["proposal_id"], "Approved v2", "2 visits", "Plant purchases and installation",
+                          "A price quote does not reserve the date."):
                 self.assertIn(value, text)
         staged = self.client.get(url + "/versions/2/pdf", headers=self.staff)
         self.assertEqual(staged.headers["content-type"], "application/pdf")
@@ -117,6 +120,40 @@ class BrowserAPIJourney(unittest.TestCase):
         self.assertEqual(act("send", 2).json()["error"]["code"], "version_conflict")
         self.assertEqual(act("send", 3).json()["error"]["code"], "delivery_not_eligible")
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM email_outbox").fetchone()[0], 1)
+
+    def test_long_contact_and_revised_scope_paginate_in_staged_pdf(self):
+        name = "Garden cooperative member " * 65 + "NameEnd"
+        address = "Juniper Terrace, north entrance " * 62 + "AddressEnd"
+        scope = "Mow the lawn along the accessible path. " * 60 + "ScopeEnd"
+        r = self.client.post("/api/intake", json={
+            "request_id": self.request_id, "name": name, "email": "coop@example.org",
+            "service_address": address, "messages": ["Mow 600 square feet of mowable lawn."],
+        })
+        self.assertIn("receipt", r.json())
+        pid = self.client.get("/api/proposals", headers=self.staff).json()["requests"][0]["proposal_id"]
+        url = "/api/proposals/" + pid
+        revised = self.client.post(url + "/edit", headers=self.staff,
+                                   json={"version": 1, "title": "Grounds maintenance", "scope": scope})
+        self.assertEqual(revised.json()["proposal"]["version"], 2)
+        for action in ("approve", "send"):
+            self.assertTrue(self.client.post(url + "/" + action, headers=self.staff, json={"version": 2}).is_success)
+        attachment = self.client.get(url + "/versions/2/pdf", headers=self.staff)
+        with pymupdf.open(stream=attachment.content, filetype="pdf") as doc:
+            self.assertGreater(len(doc), 1)
+            markers = {}
+            for index, page in enumerate(doc):
+                self.assertEqual(page.rect, pymupdf.paper_rect("letter"))
+                self.assertIn("Approved v2", page.get_text())
+                for x0, y0, x1, y1, word, *_ in page.get_text("words"):
+                    self.assertGreaterEqual(x0, 47)
+                    self.assertLessEqual(x1, 566)
+                    if 100 < y0 < 735:
+                        self.assertLess(y1, 735, word)
+                    if word in {"NameEnd", "AddressEnd", "ScopeEnd", "Qty"}:
+                        markers[word] = (index, y0)
+            self.assertLess(markers["NameEnd"], markers["AddressEnd"])
+            self.assertLess(markers["AddressEnd"], markers["ScopeEnd"])
+            self.assertLess(markers["ScopeEnd"], markers["Qty"])
 
     def test_clarification_before_pricing(self):
         first = "I need landscaping for a 2,500 sq. ft. property"

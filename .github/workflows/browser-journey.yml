@@ -33,3 +33,10 @@ jobs:
         working-directory: frontend
       - run: python -m unittest discover -s tests/end_to_end -p test_browser_api.py -v
       - run: python -B tests/end_to_end/browser_smoke.py
+        env:
+          QUOTEAI_PDF_REVIEW_DIR: ${{ runner.temp }}/pdf-review
+      - uses: actions/upload-artifact@v4
+        with:
+          name: greenview-mowing-proposal
+          path: ${{ runner.temp }}/pdf-review/
+          if-no-files-found: error

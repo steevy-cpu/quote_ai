@@ -26,6 +26,7 @@ def customer_requests(page, db):
         ("Sam", ["How much for two garden visits, and can you come Friday?"], "Garden care for 2 visits"),
         ("Emily Carter", ["How much do you guys charge people for a regular lawn mowing service? My yard is really small.",
                           "Okay, but it is really small.", "Okay it’s 400 square feet."], "Mow 400 sq ft of lawn per visit"),
+        ("Morgan Ellis", ["Please mow 600 square feet of mowable lawn. Could you come Friday?"], "Mow 600 sq ft of lawn per visit"),
     ]
     request_ids = set()
     with closing(sqlite3.connect(db)) as connection:
@@ -35,7 +36,7 @@ def customer_requests(page, db):
             expect(page.get_by_role("heading", name="What can we help you with?")).to_be_visible()
             page.get_by_label("Customer name").fill(name)
             page.get_by_label("Customer email").fill("customer@example.com")
-            address = "400 Cedar Lane" if name == "Emily Carter" else ""
+            address = "400 Cedar Lane" if name in ("Emily Carter", "Morgan Ellis") else ""
             page.get_by_label("Service address").fill(address)
             for turn, message in enumerate(messages):
                 page.get_by_label("Clarification" if turn else "Requested work").fill(message)
@@ -92,10 +93,10 @@ def unlock_staff(context, url, key):
 def staff_review(context, page, url, key, db):
     page.bring_to_front()
     page.get_by_role("button", name="Refresh requests").click()
-    expect(page.locator(".stat-value")).to_have_text(["4", "4", "0", "0"])
+    expect(page.locator(".stat-value")).to_have_text(["5", "5", "0", "0"])
     rows = page.locator(".request-list button")
-    expect(rows).to_have_count(4)
-    for i, (name, price) in enumerate((("Emily Carter", "$16.00"), ("Sam", "$50.00"), ("Lee", "$16.00"), ("Pat", "$100.00"))):
+    expect(rows).to_have_count(5)
+    for i, (name, price) in enumerate((("Morgan Ellis", "$24.00"), ("Emily Carter", "$16.00"), ("Sam", "$50.00"), ("Lee", "$16.00"), ("Pat", "$100.00"))):
         expect(rows.nth(i)).to_contain_text(name)
         expect(rows.nth(i)).to_contain_text(price)
     with page.expect_response(lambda r: "/api/proposals/" in r.url) as detail:
@@ -107,8 +108,8 @@ def staff_review(context, page, url, key, db):
     path = url + "/api/proposals/" + p["proposal_id"]
     assert context.request.get(path).status == 403
     assert context.request.post(path + "/approve", data={"version": p["version"]}).status == 403
-    expect(page.locator(".total-row strong")).to_have_text("$16.00")
-    expect(page.get_by_role("paragraph").filter(has_text="Mow 400 square feet of lawn per visit.")).to_be_visible()
+    expect(page.locator(".total-row strong")).to_have_text("$24.00")
+    expect(page.get_by_role("paragraph").filter(has_text="Mow 600 square feet of lawn per visit.")).to_be_visible()
     expect(page.get_by_text("SG-02 ·", exact=False).first).to_be_visible()
     stage = page.get_by_role("button", name="Stage in local outbox")
     expect(stage).to_be_disabled()
@@ -116,8 +117,8 @@ def staff_review(context, page, url, key, db):
     expect(stage).to_be_enabled()
     nav = page.get_by_role("navigation", name="Workspace navigation")
     nav.get_by_role("button", name="Dashboard").click()
-    expect(page.locator(".stat-value")).to_have_text(["4", "3", "1", "0"])
-    page.locator(".action-card").get_by_role("button", name="Emily Carter", exact=False).click()
+    expect(page.locator(".stat-value")).to_have_text(["5", "4", "1", "0"])
+    page.locator(".action-card").get_by_role("button", name="Morgan Ellis", exact=False).click()
     stage.click()
     expect(page.get_by_text("PDF staged in local outbox", exact=True)).to_be_visible()
     with page.expect_response(lambda r: r.url.endswith("/versions/1/pdf")) as artifact:
@@ -132,7 +133,8 @@ def staff_review(context, page, url, key, db):
     assert attachment.ok and attachment.body() == pdf, "Viewer differs from the authenticated PDF download"
     with pymupdf.open(stream=pdf, filetype="pdf") as doc:
         text = " ".join(" ".join(p.get_text() for p in doc).split())
-        for content in ("Greenview Services", "Emily Carter", "400 Cedar Lane", "400 sq ft", "$16.00", "Clippings stay", "v1"):
+        for content in ("Greenview Services", "Morgan Ellis", "400 Cedar Lane", "600 sq ft", "$0.04 per sq ft",
+                        "Estimated total per visit: $24.00", "Clippings stay", "Powered by QuoteAI", "Approved v1"):
             assert content in text, text
         for private in ("sq_ft", "lawn_mowing", "SG-02"):
             assert private not in text, text
@@ -146,22 +148,32 @@ def staff_review(context, page, url, key, db):
     expect(page.get_by_text("VQ-02 ·", exact=False).first).to_be_visible()
     expect(page.get_by_text("Friday (pending staff confirmation)", exact=False).first).to_be_visible()
     nav.get_by_role("button", name="Dashboard").click()
-    expect(page.locator(".stat-value")).to_have_text(["4", "3", "0", "1"])
+    expect(page.locator(".stat-value")).to_have_text(["5", "4", "0", "1"])
     nav.get_by_role("button", name="Local outbox").click()
     expect(page.locator(".outbox-entry")).to_have_count(1)
-    expect(page.locator(".outbox-entry")).to_contain_text("Emily Carter")
+    expect(page.locator(".outbox-entry")).to_contain_text("Morgan Ellis")
     expect(page.locator(".outbox-entry")).to_contain_text("Version 1")
     page.get_by_role("button", name="Open staged PDF").click()
     expect(page.get_by_title("Staged proposal PDF")).to_be_visible()
+    outbox_bytes = frame.evaluate("async el => Array.from(new Uint8Array(await (await fetch(el.src)).arrayBuffer()))")
+    assert bytes(outbox_bytes) == pdf, "Local outbox viewer must open the saved attachment"
+    review_dir = os.environ.get("QUOTEAI_PDF_REVIEW_DIR")
+    if review_dir:
+        folder = Path(review_dir)
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "greenview-mowing.pdf").write_bytes(pdf)
+        with pymupdf.open(stream=pdf, filetype="pdf") as doc:
+            assert len(doc) == 1 and doc[0].rect == pymupdf.paper_rect("letter")
+            doc[0].get_pixmap(matrix=pymupdf.Matrix(2, 2)).save(folder / "greenview-mowing.png")
     page.get_by_label("Search customer requests").fill("Sam")
     expect(rows).to_have_count(1)
     expect(rows.first).to_contain_text("$50.00")
     page.get_by_role("button", name="Lock workspace").click()
     expect(page.get_by_label("Local staff review key")).to_have_value("")
     expect(page.locator(".request-list button")).to_have_count(0)
-    print("Separate Chromium windows: empty dashboard despite demo storage; 4 real requests; "
-          "$16 per visit with SG-02; approved v1; one staged PDF after retry, opened from local outbox; "
-          "3 pending, 1 outbox entry. Staff search and lock passed.")
+    print("Separate Chromium windows: empty dashboard despite demo storage; 5 real requests; "
+          "$24 per visit with SG-02; approved v1; one staged PDF after retry, opened from local outbox; "
+          "4 pending, 1 outbox entry. Staff search and lock passed.")
 
 
 def main():
