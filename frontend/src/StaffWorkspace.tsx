@@ -1,16 +1,17 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { ArrowRight, FileCheck2, FileText, Inbox, LayoutDashboard, LockKeyhole, RefreshCw, Send, ShieldCheck } from 'lucide-react';
+import { ArrowRight, Database, DollarSign, FileCheck2, FileText, Inbox, LayoutDashboard, LockKeyhole, RefreshCw, Send, ShieldCheck } from 'lucide-react';
 import { PageHeader, RequestRow, StatCard, WorkspaceLayout, type NavigationItem } from './WorkspaceLayout';
 import { Badge, Field, InfoBox, SectionCard } from './components';
+import { CompanyRates, Integrations, rateLabel, serviceName, unitName } from './StaffTools';
 import { api, request } from './connectedApi';
 
 type Summary = {
-  proposal_id: string; request_id: string; customer_name: string; status: string; work: string[];
-  total_cents: number; currency: string;
+  proposal_id: string | null; request_id: string; messages: string[]; question: string | null; customer_name: string; status: string; work: string[];
+  total_cents: number | null; currency: string;
 };
-type Item = { service_id: string; quantity: string; unit: string; unit_price_cents: number; line_total_cents: number };
+type Item = { service_id: string; quantity: string; unit: string; unit_price_cents: number | string; original_unit_price_cents?: number | string; adjustment_reason?: string; line_total_cents: number };
 type Proposal = {
-  proposal_id: string; version: number; status: string; title: string; scope: string; exclusions: string[];
+  request_id: string; proposal_id: string; version: number; status: string; title: string; scope: string; exclusions: string[];
   customer_request: { customer_name: string; customer_email: string; service_address?: string; message: string };
   citations: { chunk_id: string; source: string; text: string }[];
   quote: { items: Item[]; currency: string; total_cents: number };
@@ -18,18 +19,24 @@ type Proposal = {
 const money = (amount: number, currency: string) => new Intl.NumberFormat('en-US', {
   style: 'currency', currency,
 }).format(amount / 100);
-const statusLabel = (status: string) => status === 'sent' ? 'Staged in local outbox' : status.replaceAll('_', ' ');
+const labels: Record<string, string> = { awaiting_clarification: 'Awaiting clarification', pending_draft: 'Pending draft',
+  awaiting_approval: 'Ready for review', drafting: 'Ready for review', approved: 'Approved', sent: 'Staged in local outbox' };
+const statusLabel = (status: string) => labels[status] || status.replaceAll('_', ' ');
 
 type OutboxEntry = {
   message_id: string; proposal_id: string; version: number; kind: string; recipient: string;
   created_at: string; attachment_type: string | null; title: string; customer_name: string;
 };
 type InboxData = { requests: Summary[]; outbox: OutboxEntry[] };
-type Screen = 'dashboard' | 'requests' | 'outbox';
+type Screen = 'dashboard' | 'requests' | 'outbox' | 'pricing' | 'integrations';
 const navigation: NavigationItem<Screen>[] = [
   { key: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { key: 'requests', label: 'Requests', icon: Inbox },
   { key: 'outbox', label: 'Local outbox', icon: Send },
+];
+const tools: NavigationItem<Screen>[] = [
+  { key: 'pricing', label: 'Pricing', icon: DollarSign },
+  { key: 'integrations', label: 'Integrations', icon: Database },
 ];
 const errorMessage = (e: unknown) => e instanceof Error ? e.message : String(e);
 
@@ -57,11 +64,10 @@ export default function StaffWorkspace() {
 
 function StaffDashboard({ staffKey, initial, lock }: { staffKey: string; initial: InboxData; lock: () => void }) {
   const [data, setData] = useState(initial), [screen, setScreen] = useState<Screen>('dashboard');
-  const [draftId, setDraftId] = useState(''), [query, setQuery] = useState('');
+  const [requestId, setRequestId] = useState(''), [query, setQuery] = useState('');
   const [refresh, setRefresh] = useState(0), [error, setError] = useState('');
 
   useEffect(() => {
-    if (draftId) return;
     let active = true, loading = false;
     async function update() {
       if (loading || document.hidden) return;
@@ -76,31 +82,41 @@ function StaffDashboard({ staffKey, initial, lock }: { staffKey: string; initial
     window.addEventListener('focus', update);
     const timer = window.setInterval(update, 15000);
     return () => { active = false; window.removeEventListener('focus', update); window.clearInterval(timer); };
-  }, [staffKey, screen, draftId, refresh]);
+  }, [staffKey, screen, requestId, refresh]);
 
   function navigate(next: Screen) {
-    setScreen(next); setDraftId(''); setQuery('');
+    setScreen(next); setRequestId(''); setQuery('');
     window.scrollTo(0, 0);
   }
-  function open(id: string) { setScreen('requests'); setDraftId(id); window.scrollTo(0, 0); }
+  function open(id: string) { setScreen('requests'); setRequestId(id); window.scrollTo(0, 0); }
   function list(rows: Summary[], empty: string) {
     return rows.length ? <div className="request-list">{rows.map(row =>
-      <RequestRow key={row.proposal_id} name={row.customer_name} title={row.customer_name}
-        detail={row.work.join(' · ') + ' · ' + money(row.total_cents, row.currency)}
+      <RequestRow key={row.request_id} name={row.customer_name} title={row.customer_name}
+        detail={row.total_cents === null ? row.messages[0] : row.work.join(' · ') + ' · ' + money(row.total_cents, row.currency)}
         badge={<Badge tone={row.status === 'approved' ? 'teal' : 'neutral'}>{statusLabel(row.status)}</Badge>}
-        onClick={() => open(row.proposal_id)}/>)}</div> : <p className="page-description">{empty}</p>;
+        onClick={() => open(row.request_id)}/>)}</div> : <p className="page-description">{empty}</p>;
   }
 
+  const selected = data.requests.find(r => r.request_id === requestId);
   const pending = data.requests.filter(r => r.status === 'awaiting_approval' || r.status === 'drafting');
   const approved = data.requests.filter(r => r.status === 'approved');
-  const matches = data.requests.filter(r => [r.customer_name, ...r.work].join(' ').toLowerCase().includes(query.trim().toLowerCase()));
+  const matches = data.requests.filter(r => [r.customer_name, r.request_id, ...r.messages, ...r.work, statusLabel(r.status)].join(' ').toLowerCase().includes(query.trim().toLowerCase()));
   const reload = <button className="btn btn-secondary" onClick={() => setRefresh(n => n + 1)}><RefreshCw size={16}/> Refresh requests</button>;
-  return <WorkspaceLayout screen={screen} home="dashboard" navigate={navigate} navigation={navigation} mobile={navigation}
+  return <WorkspaceLayout screen={screen} home="dashboard" navigate={navigate} navigation={navigation} tools={tools} mobile={[...navigation, ...tools]}
     company="Greenview Services" subtitle="Staff workspace" search={query}
-    onSearch={value => { setDraftId(''); setScreen('requests'); setQuery(value); }}
+    onSearch={value => { setRequestId(''); setScreen('requests'); setQuery(value); }}
     account={<button className="btn btn-secondary" onClick={lock}><LockKeyhole size={15}/> Lock workspace</button>}>
     {error && <p role="alert">{error}</p>}
-    {draftId ? <StaffDraft key={draftId} id={draftId} staffKey={staffKey} back={() => navigate('requests')}/> :
+    {selected?.proposal_id ? <StaffDraft key={selected.proposal_id} id={selected.proposal_id} staffKey={staffKey} back={() => navigate('requests')}/> :
+      selected ? <>
+        <PageHeader eyebrow="WORKSPACE / REQUESTS" title={selected.customer_name}
+          action={<button className="btn btn-secondary" onClick={() => navigate('requests')}>Back to requests</button>}/>
+        <SectionCard title="Request conversation" aside={<Badge>{statusLabel(selected.status)}</Badge>}>
+          {selected.messages.map((message, i) => <p key={i}>{message}</p>)}
+          {selected.question && <InfoBox title="Asked by Greenview">{selected.question}</InfoBox>}
+        </SectionCard>
+      </> : screen === 'pricing' ? <><PageHeader eyebrow="TOOLS" title="Pricing"/><CompanyRates staffKey={staffKey}/></> :
+      screen === 'integrations' ? <><PageHeader eyebrow="TOOLS" title="Connections"/><Integrations staffKey={staffKey}/></> :
       screen === 'dashboard' ? <>
         <PageHeader eyebrow="OVERVIEW" title="QuoteAI | Greenview staff workspace" action={reload}/>
         <div className="stats-grid">
@@ -110,14 +126,15 @@ function StaffDashboard({ staffKey, initial, lock }: { staffKey: string; initial
           <StatCard label="Local outbox entries" value={data.outbox.length} icon={Send}/>
         </div>
         <div className="dashboard-grid">
-          <SectionCard title="Pending drafts" icon={<Inbox size={19}/>} aside={<button className="text-link" onClick={() => navigate('requests')}>View all requests <ArrowRight size={15}/></button>}>
-            {list(pending.slice(0, 5), 'No drafts awaiting review.')}
+          <SectionCard title="Recent requests" icon={<Inbox size={19}/>} aside={<button className="text-link" onClick={() => navigate('requests')}>View all requests <ArrowRight size={15}/></button>}>
+            {list(data.requests.slice(0, 5), 'No customer requests yet.')}
           </SectionCard>
           <SectionCard title="Ready to stage" className="action-card" icon={<ShieldCheck size={19}/>}>
             <div className="action-illustration"><FileCheck2 size={42}/></div>
             {list(approved.slice(0, 3), 'No approved proposals waiting to be staged.')}
           </SectionCard>
         </div>
+        <Integrations staffKey={staffKey}/>
       </> : screen === 'requests' ? <>
         <PageHeader eyebrow="WORKSPACE / REQUESTS" title="Customer requests" action={reload}/>
         <SectionCard title="Requests inbox" icon={<Inbox size={19}/>} aside={<Badge>{matches.length} shown</Badge>}>
@@ -177,6 +194,7 @@ function StagedPdf({ id, version, staffKey }: { id: string; version: number; sta
 function DraftReview({ initial, staffKey }: { initial: Proposal; staffKey: string }) {
   const [p, setProposal] = useState(initial), [title, setTitle] = useState(initial.title), [scope, setScope] = useState(initial.scope);
   const [busy, setBusy] = useState(false), [error, setError] = useState('');
+  const [editingRate, setEditingRate] = useState(false);
   const path = '/api/proposals/' + encodeURIComponent(p.proposal_id);
   const changed = title.trim() !== p.title || scope.trim() !== p.scope;
   const staged = p.status === 'sent', reviewed = staged || p.status === 'approved';
@@ -196,27 +214,70 @@ function DraftReview({ initial, staffKey }: { initial: Proposal; staffKey: strin
     <SectionCard title={p.title} aside={<Badge>{statusLabel(p.status)}</Badge>}>
       <p>{p.customer_request.customer_name} · {p.customer_request.customer_email}</p>
       {p.customer_request.service_address && <p>Service address: {p.customer_request.service_address}</p>}
+      <p>Request {p.request_id}</p>
       <p>Proposal {p.proposal_id} · Version {p.version}</p><p>{p.scope}</p>
       <details><summary>Original request</summary><p className="request-message">{p.customer_request.message}</p></details>
       <table className="connected-items"><thead><tr><th>Service</th><th>Quantity</th><th>Unit price</th><th>Amount</th></tr></thead>
-        <tbody>{p.quote.items.map((item, i) => <tr key={i}><td>{item.service_id}</td><td>{item.quantity} {item.unit}</td>
-          <td>{money(item.unit_price_cents, p.quote.currency)}</td><td>{money(item.line_total_cents, p.quote.currency)}</td></tr>)}</tbody></table>
+        <tbody>{p.quote.items.map((item, i) => <tr key={i}><td>{serviceName(item.service_id)}</td><td>{item.quantity} {unitName(item.unit)}</td>
+          <td>{rateLabel(item.unit_price_cents)}{item.original_unit_price_cents != null &&
+            <small className="rate-note">Original {rateLabel(item.original_unit_price_cents)} · {item.adjustment_reason}</small>}</td><td>{money(item.line_total_cents, p.quote.currency)}</td></tr>)}</tbody></table>
       <div className="total-row"><span>Total</span><strong>{money(p.quote.total_cents, p.quote.currency)}</strong></div>
       {p.exclusions.map((line, i) => <p key={i}>Excluded: {line}</p>)}
     </SectionCard>
     <SectionCard title="Supporting policy">{p.citations.map(c => <article key={c.source + c.chunk_id}>
       <strong>{c.chunk_id} · {c.source}</strong><p>{c.text}</p></article>)}</SectionCard>
     </div>
+    {!staged && <SectionCard title="One-time price adjustment">
+      {editingRate ? <Adjustment p={p} path={path} staffKey={staffKey} cancel={() => setEditingRate(false)}
+        saved={next => { setProposal(next); setEditingRate(false); }}/> :
+        <button className="btn btn-secondary" disabled={busy || changed} onClick={() => setEditingRate(true)}>Adjust draft price</button>}
+    </SectionCard>}
     <SectionCard title="Review proposal"><div className="connected-form">
-      <Field label="Proposal title"><input value={title} maxLength={2500} onChange={e => setTitle(e.target.value)}/></Field>
-      <Field label="Scope of work"><textarea value={scope} rows={3} maxLength={2500} onChange={e => setScope(e.target.value)}/></Field>
+      <Field label="Proposal title"><input disabled={editingRate} value={title} maxLength={2500} onChange={e => setTitle(e.target.value)}/></Field>
+      <Field label="Scope of work"><textarea disabled={editingRate} value={scope} rows={3} maxLength={2500} onChange={e => setScope(e.target.value)}/></Field>
       <div className="action-buttons">
-        <button className="btn btn-secondary" disabled={busy || !changed || !title.trim() || !scope.trim()} onClick={() => act('edit')}>Save new version</button>
-        <button className="btn btn-secondary" disabled={busy || changed || reviewed} onClick={() => act('approve')}>Approve version {p.version}</button>
-        <button className="btn btn-primary" disabled={busy || changed || !reviewed} onClick={() => act('send')}>{staged ? 'Retry staging' : 'Stage in local outbox'}</button>
+        <button className="btn btn-secondary" disabled={busy || editingRate || !changed || !title.trim() || !scope.trim()} onClick={() => act('edit')}>Save new version</button>
+        <button className="btn btn-secondary" disabled={busy || editingRate || changed || reviewed} onClick={() => act('approve')}>Approve version {p.version}</button>
+        <button className="btn btn-primary" disabled={busy || editingRate || changed || !reviewed} onClick={() => act('send')}>{staged ? 'Retry staging' : 'Stage in local outbox'}</button>
       </div>
       {staged && <><div role="status"><InfoBox title="PDF staged in local outbox" tone="teal">Version {p.version} · {p.customer_request.customer_email}</InfoBox></div>
         <StagedPdf key={p.version} id={p.proposal_id} version={p.version} staffKey={staffKey}/></>}
     </div></SectionCard>
   </>;
+}
+
+function Adjustment({ p, path, staffKey, saved, cancel }: {
+  p: Proposal; path: string; staffKey: string; saved: (next: Proposal) => void; cancel: () => void;
+}) {
+  const [index, setIndex] = useState(0), [rate, setRate] = useState(''), [reason, setReason] = useState('');
+  const [preview, setPreview] = useState<Proposal['quote'] | null>(null), [busy, setBusy] = useState(false), [error, setError] = useState('');
+  const item = p.quote.items[index];
+  async function submit(event: FormEvent) {
+    event.preventDefault(); setBusy(true); setError('');
+    try {
+      const result = await api(path + (preview ? '/adjust' : '/preview-adjustment'), staffKey,
+        { index, unit_rate: rate, reason, version: p.version });
+      if (preview) saved(result.proposal);
+      else setPreview(result.quote);
+    } catch (e) { setError(errorMessage(e)); }
+    finally { setBusy(false); }
+  }
+  return <form className="connected-form" onSubmit={submit}>
+    <Field label="Service line"><select disabled={busy} value={index} onChange={e => { setIndex(Number(e.target.value)); setPreview(null); }}>
+      {p.quote.items.map((line, i) => <option key={i} value={i}>{serviceName(line.service_id)} · {line.quantity} {unitName(line.unit)}</option>)}
+    </select></Field>
+    <p>Saved rate {rateLabel(item.unit_price_cents)} per {unitName(item.unit)}</p>
+    <Field label="Adjusted unit rate (USD)"><input disabled={busy} required inputMode="decimal" maxLength={16} value={rate}
+      onChange={e => { setRate(e.target.value); setPreview(null); }}/></Field>
+    <Field label="Reason for adjustment"><input disabled={busy} required maxLength={250} value={reason}
+      onChange={e => { setReason(e.target.value); setPreview(null); }}/></Field>
+    {preview && <InfoBox title="Adjustment preview">
+      {rateLabel(item.unit_price_cents)} → {rateLabel(preview.items[index].unit_price_cents)} per {unitName(item.unit)}.
+      {' Revised total '}{money(preview.total_cents, preview.currency)}. The new version requires approval.
+    </InfoBox>}
+    {error && <p role="alert">{error}</p>}
+    <div className="action-buttons"><button className="btn btn-primary" disabled={busy}>
+      {preview ? 'Save adjusted version' : 'Preview adjustment'}</button>
+      <button type="button" className="btn btn-secondary" disabled={busy} onClick={cancel}>Cancel</button></div>
+  </form>;
 }

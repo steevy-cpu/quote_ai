@@ -75,11 +75,9 @@ def customer_requests(page, db):
 
 def unlock_staff(context, url, key):
     page = context.new_page()
-    # The original demo writes browser-only data on this same origin.
     page.goto(url + "/?demo")
-    expect(page.get_by_role("heading", name="Good morning, welcome to QuoteAI")).to_be_visible()
-    assert page.evaluate("!!localStorage.getItem('quoteai-local-demo-v1')")
-    page.goto(url + "/staff")
+    expect(page).to_have_url(url + "/staff")
+    assert page.evaluate("localStorage.length") == 0
     expect(page.get_by_role("heading", name="QuoteAI | Greenview staff workspace")).to_be_visible()
     assert context.request.get(url + "/api/proposals").status == 403
     page.get_by_label("Local staff review key").fill(key)
@@ -171,9 +169,130 @@ def staff_review(context, page, url, key, db):
     page.get_by_role("button", name="Lock workspace").click()
     expect(page.get_by_label("Local staff review key")).to_have_value("")
     expect(page.locator(".request-list button")).to_have_count(0)
-    print("Separate Chromium windows: empty dashboard despite demo storage; 5 real requests; "
+    print("Separate Chromium windows: empty authenticated dashboard; 5 real requests; "
           "$24 per visit with SG-02; approved v1; one staged PDF after retry, opened from local outbox; "
           "4 pending, 1 outbox entry. Staff search and lock passed.")
+
+
+def staff_mvp(customer, staff, url, key, db):
+    page = customer.new_page()
+    page.goto(url)
+    first = "I need landscaping for a 2,500 sq. ft. property."
+    reply = "Only 400 sq. ft. needs mowing."
+
+    def submit(name, message, clarify=False):
+        if not clarify:
+            page.get_by_label("Customer name").fill(name)
+            page.get_by_label("Customer email").fill("customer@example.org")
+        page.get_by_label("Clarification" if clarify else "Requested work").fill(message)
+        with page.expect_response(lambda r: r.url.endswith("/api/intake"), timeout=60000) as response:
+            page.get_by_role("button", name="Submit clarification" if clarify else "Submit request").click()
+        assert response.value.ok, response.value.text()
+        return response.value.request.post_data_json["request_id"]
+
+    # Staff opens the workspace after this visitor's first message, before a price exists.
+    rid = submit("River Lane", first)
+    expect(page.get_by_role("status")).to_contain_text("Which service")
+    desk = staff.new_page()
+    desk.goto(url + "/?demo")
+    expect(desk).to_have_url(url + "/staff")
+    desk.get_by_label("Local staff review key").fill(key)
+    desk.get_by_role("button", name="Unlock workspace").click()
+    nav = desk.get_by_role("navigation", name="Workspace navigation")
+    tools = desk.get_by_role("navigation", name="Tools")
+    rows = desk.locator(".request-list button")
+    expect(desk.locator(".stat-value")).to_have_text(["1", "0", "0", "0"])
+    expect(rows).to_have_count(1)
+    expect(rows.first).to_contain_text("Awaiting clarification")
+    expect(desk.get_by_text("Connected", exact=True)).to_have_count(5, timeout=60000)
+    folder = os.environ.get("QUOTEAI_PDF_REVIEW_DIR")
+
+    def capture(name):
+        if folder:
+            Path(folder).mkdir(parents=True, exist_ok=True)
+            desk.screenshot(path=str(Path(folder) / (name + ".png")), full_page=True)
+
+    capture("dashboard")
+    nav.get_by_role("button", name="Requests").click()
+    desk.get_by_label("Search customer requests").fill("2,500")
+    expect(rows).to_have_count(1)
+    capture("requests")
+    rows.first.click()
+    expect(desk.get_by_text(first, exact=True)).to_be_visible()
+    with closing(sqlite3.connect(db)) as connection:
+        assert connection.execute("SELECT count(*) FROM quote_snapshots").fetchone() == (0,)
+    assert submit("", reply, clarify=True) == rid
+    expect(page.get_by_role("heading", name="Request received")).to_be_visible()
+    nav.get_by_role("button", name="Requests").click()
+    expect(rows).to_have_count(1)
+    expect(rows.first).to_contain_text("Ready for review")
+    rows.first.click()
+    expect(desk.get_by_text("Request " + rid, exact=True)).to_be_visible()
+    expect(desk.get_by_text("SG-02 ·", exact=False).first).to_be_visible()
+    expect(desk.locator(".total-row strong")).to_have_text("$16.00")
+    desk.get_by_text("Original request", exact=True).click()
+    expect(desk.locator(".request-message")).to_contain_text(first)
+    expect(desk.locator(".request-message")).to_contain_text(reply)
+    desk.get_by_role("button", name="Approve version 1").click()
+    desk.get_by_role("button", name="Stage in local outbox").click()
+    with desk.expect_response(lambda r: r.url.endswith("/send") and r.ok):
+        desk.get_by_role("button", name="Retry staging").click()
+    nav.get_by_role("button", name="Local outbox").click()
+    expect(desk.locator(".outbox-entry")).to_have_count(1)
+
+    def open_attachment(total, version, rate):
+        desk.get_by_role("button", name="Open staged PDF").first.click()
+        frame = desk.get_by_title("Staged proposal PDF")
+        expect(frame).to_be_visible()
+        pdf = bytes(frame.evaluate("async el => Array.from(new Uint8Array(await (await fetch(el.src)).arrayBuffer()))"))
+        with pymupdf.open(stream=pdf, filetype="pdf") as document:
+            text = " ".join(document[0].get_text().split())
+            for expected in ("Estimated total per visit: " + total, "Approved v" + str(version), rate + " per sq ft"):
+                assert expected in text, text
+        return pdf
+
+    original = open_attachment("$16.00", 1, "$0.04")
+    with closing(sqlite3.connect(db)) as connection:
+        assert connection.execute("SELECT attachment FROM email_outbox").fetchall() == [(original,)]
+    tools.get_by_role("button", name="Integrations").click()
+    expect(desk.get_by_text("Connected", exact=True)).to_have_count(5, timeout=60000)
+    expect(desk.get_by_text("Coming soon", exact=True)).to_have_count(3)
+    capture("integrations")
+    tools.get_by_role("button", name="Pricing").click()
+    desk.get_by_label("Lawn mowing USD rate").fill("0.05")
+    desk.get_by_role("button", name="Change from $0.04 to $0.05", exact=False).click()
+    expect(desk.get_by_role("status")).to_contain_text("rate saved")
+    for name in ("Avery Park", "Jordan Reed"):
+        page.get_by_role("link", name="New request").click()
+        submit(name, "Mow 400 square feet of lawn.")
+        expect(page.get_by_role("heading", name="Request received")).to_be_visible()
+        nav.get_by_role("button", name="Requests").click()
+        desk.get_by_role("button", name="Refresh requests").click()
+        row = rows.filter(has=desk.get_by_text(name, exact=True))
+        expect(row).to_contain_text("$20.00")
+        if name == "Jordan Reed":
+            break
+        row.click()
+        desk.get_by_role("button", name="Adjust draft price").click()
+        desk.get_by_label("Adjusted unit rate").fill("0.045")
+        desk.get_by_label("Reason for adjustment").fill("One-time courtesy rate")
+        desk.get_by_role("button", name="Preview adjustment").click()
+        expect(desk.get_by_text("Revised total", exact=False)).to_contain_text("$18.00")
+        desk.get_by_role("button", name="Save adjusted version").click()
+        expect(desk.locator(".total-row strong")).to_have_text("$18.00")
+        expect(desk.get_by_role("button", name="Stage in local outbox")).to_be_disabled()
+        desk.get_by_role("button", name="Approve version 2").click()
+        desk.get_by_role("button", name="Stage in local outbox").click()
+        expect(desk.get_by_text("PDF staged in local outbox", exact=True)).to_be_visible()
+        nav.get_by_role("button", name="Local outbox").click()
+        expect(desk.locator(".outbox-entry")).to_have_count(2)
+        open_attachment("$18.00", 2, "$0.045")
+    expect(rows.filter(has=desk.get_by_text("River Lane", exact=True))).to_contain_text("$16.00")
+    with closing(sqlite3.connect(db)) as connection:
+        assert connection.execute("SELECT count(*) FROM email_outbox WHERE attachment=?", (original,)).fetchone() == (1,)
+    print("Two Chromium sessions: pending 2,500 sq ft request → same ID, 400 sq ft, $16, SG-02; "
+          "retry produced one PDF. Five verified integrations. Catalog $0.05 → $20; "
+          "adjustment $0.045 → approved v2 $18 PDF; next visitor $20. Original attachment unchanged.")
 
 
 def main():
@@ -201,8 +320,12 @@ def main():
             with sync_playwright() as engine:
                 browser = engine.chromium.launch(channel="chromium")
                 staff = browser.new_context()
-                dashboard = unlock_staff(staff, url, key)
                 customer = browser.new_context()
+                if "--staff-mvp" in sys.argv:
+                    staff_mvp(customer, staff, url, key, db)
+                    browser.close()
+                    return
+                dashboard = unlock_staff(staff, url, key)
                 page = customer.new_page()
                 page.goto(url)
                 customer_requests(page, db)

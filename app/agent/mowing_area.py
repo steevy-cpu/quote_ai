@@ -29,6 +29,8 @@ def area_role(left, right, pending):
         return None
     if lot:
         return "property"
+    if re.fullmatch(r"(?:needs?|requires?) mowing[.!]?", right) and not UNCERTAIN.search(context):
+        return "lawn"
     if lawn:
         return "lawn"
     if pending and not right.strip(" .!"):

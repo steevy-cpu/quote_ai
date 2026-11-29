@@ -9,6 +9,7 @@ import textwrap
 
 import pymupdf
 
+from app.backend.pricing import usd_rate
 from .greenview import work_description
 
 
@@ -135,7 +136,7 @@ def pricing_table(quote):
         unit = item["unit"].replace("_", " ")
         plural = unit + "s" if unit in ("visit", "hour") and Decimal(item["quantity"]) != 1 else unit
         parts.append(f'<tr><td>{escape(service)}</td><td class="number">{html_text(item["quantity"], 66)} {escape(plural)}</td>'
-                     f'<td class="number">{html_text(money(item["unit_price_cents"]), 76)} per {escape(unit)}</td>'
+                     f'<td class="number">{html_text("$" + usd_rate(item["unit_price_cents"]), 76)} per {escape(unit)}</td>'
                      f'<td class="number">{html_text(money(item["line_total_cents"]), 56)}</td></tr>')
     only_mowing = all(item["service_id"] == "lawn_mowing" for item in quote["items"])
     label = "Estimated total per visit" if only_mowing else "Estimated total"

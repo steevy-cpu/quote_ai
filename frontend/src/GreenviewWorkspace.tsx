@@ -35,10 +35,10 @@ export default function GreenviewWorkspace() {
       {work.map((item, i) => <p key={i}>{item}</p>)}
       <p>Thank you, {name}. Greenview will review your request.</p>
     </SectionCard> : <SectionCard><form onSubmit={submit} className="connected-form">
-      <div className="field-grid"><Field label="Customer name" required><input autoComplete="name" required value={name} onChange={e => setName(e.target.value)} /></Field>
-        <Field label="Customer email" required><input autoComplete="email" required type="email" value={email} onChange={e => setEmail(e.target.value)} /></Field></div>
+      <div className="field-grid"><Field label="Customer name" required><input readOnly={history.length > 0} autoComplete="name" required value={name} onChange={e => setName(e.target.value)} /></Field>
+        <Field label="Customer email" required><input readOnly={history.length > 0} autoComplete="email" required type="email" value={email} onChange={e => setEmail(e.target.value)} /></Field></div>
       <Field label="Service address" hint="Where would you like the work done? You can leave this blank for an estimate.">
-        <input autoComplete="street-address" maxLength={2500} value={address} onChange={e => setAddress(e.target.value)}/>
+        <input readOnly={history.length > 0} autoComplete="street-address" maxLength={2500} value={address} onChange={e => setAddress(e.target.value)}/>
       </Field>
       {history.map((m, i) => <p key={i}>{m}</p>)}
       {question && <div role="status"><InfoBox title="A question about your request">{question}</InfoBox></div>}

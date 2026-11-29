@@ -216,12 +216,100 @@ class BrowserAPIJourney(unittest.TestCase):
             "400 sq ft of grass and concrete.",
         ):
             with self.subTest(reply=reply):
+                self.request_id = str(uuid4())
                 self.assertIn("question", self.intake(first, reply))
         lot = "It’s 2,500 square feet, but that’s the whole property."
+        self.request_id = str(uuid4())
         self.assertIn("2,500", self.intake(first, lot)["question"])
         self.assertIn("question", self.intake(first, lot, "Yes, except the driveway."))
+        self.request_id = str(uuid4())
         self.assertIn("question", self.intake(first, lot, "No.", "yes, all of it"))
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM quote_snapshots").fetchone()[0], 0)
         for answer in ("yes, all of it,", "Yes, all of it is grass."):
             self.request_id = str(uuid4())
             self.assertEqual(self.read_draft(first, lot, answer)["quote"]["total_cents"], 10000)
+
+
+    def test_public_request_reaches_staff_before_pricing(self):
+        first, reply = "I need landscaping for a 2,500 sq. ft. property.", "Only 400 sq. ft. needs mowing."
+        question = self.intake(first)["question"]
+        def inbox():
+            return self.client.get("/api/proposals", headers=self.staff).json()["requests"]
+        row, = inbox()
+        self.assertEqual((row["request_id"], row["messages"], row["question"]), (self.request_id, [first], question))
+        self.assertEqual((row["status"], row["total_cents"], row["proposal_id"]), ("awaiting_clarification", None, None))
+        self.assertEqual(self.db.execute("SELECT count(*) FROM quote_snapshots").fetchone(), (0,))
+        self.assertEqual(self.intake(first), {"question": question})
+        changed = self.client.post("/api/intake", json={"request_id": self.request_id, "name": "Emily Carter",
+                                   "email": "emily@example.com", "messages": ["Changed original"]})
+        self.assertEqual(changed.status_code, 409)
+        proposal = self.read_draft(first, reply)
+        row, = inbox()
+        self.assertEqual((row["request_id"], row["proposal_id"], row["messages"], row["total_cents"]),
+                         (self.request_id, proposal["proposal_id"], [first, reply], 1600))
+
+    def test_staff_rates_and_single_proposal_adjustment(self):
+        message = "Mow 400 square feet of lawn."
+        original = self.read_draft(message)
+        url = "/api/pricing"
+        def post(path, data):
+            return self.client.post(path, headers=self.staff, json=data)
+        update = {"service_id": "lawn_mowing", "version": 1, "unit_rate": "0.05"}
+        self.assertEqual(self.client.get(url).status_code, 403)
+        self.assertEqual(self.client.post(url, json=update).status_code, 403)
+        for value in ("-1", "0", "0.0000001", "NaN", "1e3", True, 0.05):
+            self.assertIn("error", post(url, dict(update, unit_rate=value)).json())
+        self.assertIn("error", post(url, dict(update, unit="hour")).json())
+        before = self.client.get(url, headers=self.staff).json()
+        after = post(url, update).json()
+        self.assertEqual(after["version"], 2)
+        self.assertEqual([r["unit"] for r in before["rates"]], [r["unit"] for r in after["rates"]])
+        self.assertEqual(post(url, update).json()["error"]["code"], "version_conflict")
+        self.request_id = str(uuid4())
+        second = self.read_draft(message)
+        self.assertEqual(second["quote"]["total_cents"], 2000)
+        base = "/api/proposals/" + second["proposal_id"]
+        self.assertEqual(post(base + "/approve", {"version": 1}).json()["proposal"]["status"], "approved")
+        adjustment = {"version": 1, "index": 0, "unit_rate": "0.045", "reason": "One-time courtesy"}
+        self.assertEqual(self.client.post(base + "/adjust", json=adjustment).status_code, 403)
+        for fields in ({"index": -1}, {"reason": " "}, {"unit_rate": "-1"}):
+            self.assertIn("error", post(base + "/adjust", dict(adjustment, **fields)).json())
+        preview = post(base + "/preview-adjustment", adjustment).json()["quote"]
+        self.assertEqual(preview["total_cents"], 1800)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM quote_snapshots").fetchone(), (2,))
+        result = post(base + "/adjust", adjustment).json()["proposal"]
+        self.assertEqual((result["version"], result["status"], result["quote"]["total_cents"]), (2, "drafting", 1800))
+        self.assertEqual(result["quote"]["items"], preview["items"])
+        line, = result["quote"]["items"]
+        self.assertEqual((line["original_unit_price_cents"], line["unit_price_cents"], line["adjustment_reason"]),
+                         (5, "4.5", adjustment["reason"]))
+        self.assertEqual(post(base + "/adjust", adjustment).json()["error"]["code"], "version_conflict")
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM quote_snapshots").fetchone(), (3,))
+        for version in (1, 2):
+            self.assertIn("error", post(base + "/send", {"version": version}).json())
+        self.assertEqual(post(base + "/approve", {"version": 2}).json()["proposal"]["status"], "approved")
+        self.assertIn("delivery", post(base + "/send", {"version": 2}).json())
+        pdf = self.client.get(base + "/versions/2/pdf", headers=self.staff).content
+        with pymupdf.open(stream=pdf, filetype="pdf") as document:
+            text = " ".join(document[0].get_text().split())
+            for label in ("$0.045 per sq ft", "Estimated total per visit: $18.00", "Approved v2"):
+                self.assertIn(label, text)
+        self.assertEqual(self.client.get("/api/proposals/" + original["proposal_id"], headers=self.staff).json(), original)
+        self.request_id = str(uuid4())
+        self.assertEqual(self.read_draft(message)["quote"]["total_cents"], 2000)
+        self.assertEqual(self.client.get(url, headers=self.staff).json(), after)
+
+    def test_integration_status_checks_dependencies_without_creating_records(self):
+        self.assertEqual(self.client.get("/api/integrations").status_code, 403)
+        def statuses():
+            rows = self.client.get("/api/integrations", headers=self.staff).json()["integrations"]
+            return {r["name"]: r["status"] for r in rows}
+        self.assertEqual(list(statuses().values()), ["Connected"] * 5 + ["Coming soon"] * 3)
+        with self.db:
+            self.db.execute("DROP TABLE company_rate_changes")
+        result = statuses()
+        self.assertEqual(result["Pricing catalog"], "Unavailable")
+        self.assertEqual(result["Proposal workflow"], "Unavailable")
+        self.assertEqual(result["Company knowledge"], "Connected")
+        for table in ("website_requests", "quote_snapshots", "proposal_versions", "email_outbox"):
+            self.assertEqual(self.db.execute(f"SELECT count(*) FROM {table}").fetchone(), (0,))

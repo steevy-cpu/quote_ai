@@ -65,9 +65,10 @@ Set a local staff review key at the terminal prompt. Python serves both pages, i
 
 ### Two-window demo
 
-1. Open the [Greenview customer form](http://127.0.0.1:8000/) in one window. Enter a synthetic name and email and request lawn mowing. The optional service address appears in staff review and on the approved PDF. When asked for the mowable area, reply “Okay it’s 400 square feet.” The receipt summarizes the request. Close this window.
-2. In a separate window, open the [QuoteAI staff workspace](http://127.0.0.1:8000/staff) and unlock it with the terminal key. Open the newest pending request by customer name. Review the $16.00 per-visit draft and SG-02 mowing policy. To revise the title or scope, save a new version before approving it.
-3. Approve the displayed version, choose **Stage in local outbox**, then **Open staged PDF**. **Retry staging** returns the same version’s receipt. The PDF is stored in SQLite. **Lock workspace** clears the browser’s staff key.
+1. Open the [Greenview customer form](http://127.0.0.1:8000/). Submit “I need landscaping for a 2,500 sq. ft. property.” Leave the clarification open.
+2. In a separate window, unlock the [QuoteAI staff workspace](http://127.0.0.1:8000/staff) with the terminal key. The old `/?demo` URL opens the same staff sign-in. **Requests** shows the original message as **Awaiting clarification**. In the customer window, reply “Only 400 sq. ft. needs mowing.” Refresh Requests and open the same row, now **Ready for review**. At the initial mowing rate its draft is $16.00 per visit with SG-02.
+3. Approve the displayed version and choose **Stage in local outbox**. Open the saved PDF under **Local outbox**. **Retry staging** returns the existing receipt. **Tools → Integrations** checks the live connections. External email and automatic three-day follow-ups are coming soon.
+4. **Tools → Pricing** changes a service’s USD rate for future quotes. To change a single proposal, open its review, select **Adjust draft price**, enter a unit rate and reason, preview the total, and save the new version. Staff must approve that version before staging. Unit rates accept up to six decimal places and each line rounds half-up to cents.
 
 Inspect the outbox and PDF signature (`255044462D` is `%PDF-`) in another terminal:
 

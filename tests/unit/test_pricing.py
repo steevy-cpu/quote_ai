@@ -14,6 +14,15 @@ class PricingTests(unittest.TestCase):
         self.addCleanup(self.database.close)
         initialize_catalog(self.database)
 
+    def test_fractional_cents_round_per_line(self):
+        from app.backend.pricing import change_catalog_rate
+        change_catalog_rate(self.database, "lawn_mowing", ".045", 1)
+        result = calculate_quote(self.database, [dict(MOWING, quantity="1")] * 2)
+        self.assertEqual([i["line_total_cents"] for i in result["items"]], [5, 5])
+        self.assertEqual(result["total_cents"], 10)
+        initialize_catalog(self.database)
+        self.assertEqual(calculate_quote(self.database, [MOWING])["pricing_version"], 2)
+
     def test_mowing_quote_matches_the_catalog(self):
         quote = calculate_quote(self.database, [MOWING])
 
