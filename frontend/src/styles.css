@@ -15,6 +15,14 @@
   --bg: #f5f7fb;
   --shadow: 0 4px 18px rgba(20,36,61,.025);
 }
+.connected { max-width: 900px; margin: 0 auto; }
+.connected .card, .connected [role="alert"] { margin-bottom: 18px; }
+.connected .card p { margin: 10px 0; }
+.connected-form { display: grid; gap: 18px; }
+.connected-form > button { justify-self: start; }
+.connected .action-buttons { flex-wrap: wrap; }
+.connected-items { width: 100%; margin-top: 24px; border-collapse: collapse; text-align: left; }
+.connected-items td, .connected-items th { padding: 8px 4px; border-bottom: 1px solid var(--line); }
 * { box-sizing: border-box; }
 body { margin: 0; min-width: 320px; }
 button, input, select, textarea { font: inherit; }

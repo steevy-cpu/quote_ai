@@ -1,0 +1,208 @@
+"""Same-origin, loopback-only browser bridge for the Greenview class demo."""
+
+from contextlib import asynccontextmanager, closing
+from pathlib import Path
+import asyncio
+import os
+import secrets
+import sqlite3
+import sys
+from uuid import UUID
+
+import anyio
+from mcp import StdioServerParameters
+from mcp.client import Client
+from starlette.applications import Starlette
+from starlette.middleware import Middleware
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+from starlette.routing import Mount, Route
+from starlette.staticfiles import StaticFiles
+
+from app.agent.greenview import GreenviewAgent, GreenviewExtractor, GreenviewPorts, UNITS
+from app.agent.workflow import NoSupportingPassages
+from app.backend import approval, delivery, pricing, proposals
+
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+class Problem(Exception):
+    def __init__(self, code, message, status=400, retryable=False):
+        self.detail = {"code": code, "message": message, "retryable": retryable}
+        self.status = status
+        super().__init__(message)
+
+
+def checked(payload):
+    if "error" in payload:
+        error = payload["error"]
+        code = error["code"]
+        status = 503 if code.endswith("unavailable") or code == "render_failed" else 409
+        message = error["message"]
+        if code == "retrieval_unavailable":
+            message += " Check the MiniLM dependencies, model directory and pinned file hashes."
+        raise Problem(code, message, status, error.get("retryable", False))
+    return payload
+
+
+async def call(request, name, arguments):
+    try:
+        result = await request.app.state.client.call_tool(name, arguments, read_timeout_seconds=60)
+    except Exception as exc:
+        raise Problem("mcp_unavailable", f"The MCP server could not complete {name}.", 503, True) from exc
+    if not isinstance(result.structured_content, dict):
+        raise Problem("invalid_tool_response", f"{name} returned no structured result.", 502)
+    if result.is_error and "error" not in result.structured_content:
+        raise Problem("tool_failed", f"{name} returned a tool error without details.", 502)
+    return checked(result.structured_content)
+
+
+async def body(request):
+    if request.headers.get("content-type", "").split(";")[0] != "application/json":
+        raise Problem("invalid_input", "Use a JSON request.", 415)
+    try:
+        value = await request.json()
+    except (ValueError, UnicodeError):
+        raise Problem("invalid_input", "Invalid JSON.")
+    if not isinstance(value, dict):
+        raise Problem("invalid_input", "Expected a JSON object.")
+    return value
+
+
+def text_field(value, name):
+    if not isinstance(value, str) or not 0 < len(value.strip()) <= 2500:
+        raise Problem("invalid_input", f"Provide {name} (up to 2500 characters).")
+    return value.strip()
+
+
+def ports_for(request):
+    # Synchronous workflow ports run in an AnyIO worker. The client stays on
+    # its owning event loop for the whole stdio session.
+    return GreenviewPorts(lambda name, args: anyio.from_thread.run(call, request, name, args))
+
+
+async def intake(request: Request):
+    data = await body(request)
+    name = text_field(data.get("name"), "a customer name")
+    email = text_field(data.get("email"), "a customer email")
+    messages = data.get("messages")
+    if not isinstance(messages, list) or not 1 <= len(messages) <= 12:
+        raise Problem("invalid_input", "Provide the customer message and up to eleven clarifications.")
+    messages = [text_field(message, "a request or clarification") for message in messages]
+    # The browser keeps this ID through clarification and a network retry. One
+    # local server serializes first saves so a repeated submit reopens its draft.
+    try:
+        request_id = str(UUID(text_field(data.get("request_id"), "a request ID")))
+    except ValueError as exc:
+        raise Problem("invalid_input", "The request ID must be a UUID.") from exc
+    snapshot = {"schema_version": "0.1", "request_id": request_id, "customer_name": name,
+                "customer_email": email, "message": "\n".join(messages)}
+    async with request.app.state.intake_lock:
+        with closing(sqlite3.connect(request.app.state.database)) as db:
+            saved = db.execute("SELECT proposal_id FROM proposal_versions WHERE request_id=? LIMIT 1",
+                               (request_id,)).fetchone()
+        if saved:
+            proposal = await call(request, "get_proposal", {"proposal_id": saved[0]})
+            if proposal["customer_request"] != snapshot:
+                raise Problem("request_conflict", "Start a new request for changed customer details.", 409)
+            return JSONResponse({"proposal": proposal})
+        return await draft(request, snapshot, messages)
+
+
+async def draft(request, snapshot, messages):
+    ports = ports_for(request)
+    agent = GreenviewAgent(ports, request_id=snapshot["request_id"],
+                           required_fields=("customer_name", "customer_contact", "service", "quantity", "scope"))
+    try:
+        agent.intake_update({"customer_name": snapshot["customer_name"], "customer_contact": snapshot["customer_email"]})
+        for index, message in enumerate(messages):
+            question = agent.handle_customer_message(message, GreenviewExtractor())
+            if not question and index != len(messages) - 1:
+                raise Problem("invalid_input", "A completed intake cannot accept another clarification.")
+        if question:
+            return JSONResponse({"state": agent.state.value, "question": question})
+        evidence_query = agent.intake.service.replace("_", " ") + " " + messages[-1]
+        await anyio.to_thread.run_sync(lambda: agent.prepare_draft(evidence_query=evidence_query))
+    except NoSupportingPassages as exc:
+        raise Problem("no_supporting_passages", str(exc), 422) from exc
+    except ValueError as exc:
+        raise Problem("invalid_intake", str(exc)) from exc
+    i = agent.intake
+    scope = f"{i.quantity} {UNITS[i.service]} of {i.service.replace('_', ' ')}."
+    if i.target_date:
+        scope += f" Requested day: {i.target_date} (pending staff confirmation)."
+    saved = await call(request, "save_proposal", {
+        "request_id": agent.request_id, "quote_id": agent.pricing.quote_id,
+        "title": i.service.replace("_", " ").capitalize(), "scope": scope, "exclusions": [],
+        "citations": ports.chunks, "customer_request": snapshot,
+    })
+    proposal = await call(request, "get_proposal", {"proposal_id": saved["proposal_id"], "version": saved["version"]})
+    return JSONResponse({"proposal": proposal}, status_code=201)
+
+
+async def get_proposal(request):
+    return JSONResponse(await call(request, "get_proposal", {"proposal_id": request.path_params["proposal_id"]}))
+
+
+async def change_proposal(request):
+    data = await body(request)
+    pid, action = request.path_params["proposal_id"], request.path_params["action"]
+    version = data.get("version")
+    if type(version) is not int or not 1 <= version < 2**63:
+        raise Problem("invalid_input", "Provide the proposal version you reviewed.")
+    target = {"proposal_id": pid, "version": version}
+    if action not in ("approve", "edit", "send"):
+        raise Problem("unknown_action", "Unknown proposal action.", 404)
+    if not secrets.compare_digest(request.headers.get("x-review-key", "").encode(), request.app.state.key.encode()):
+        raise Problem("unauthorized_reviewer", "Enter the local staff review key.", 403)
+    if action == "approve":
+        with closing(sqlite3.connect(request.app.state.database)) as db:
+            checked(approval.approve_proposal(db, pid, version, "approve", reviewer=request.app.state.reviewer))
+    elif action == "edit":
+        title = text_field(data.get("title"), "the revised title")
+        current = await call(request, "get_proposal", target)
+        fields = {key: current[key] for key in ("request_id", "quote_id", "scope", "exclusions", "citations")}
+        await call(request, "save_proposal", dict(fields, proposal_id=pid, expected_version=version, title=title))
+    else:
+        result = await anyio.to_thread.run_sync(ports_for(request).deliver_version, pid, version)
+        return JSONResponse({"delivery": result, "proposal": await call(request, "get_proposal", {"proposal_id": pid})})
+    return JSONResponse({"proposal": await call(request, "get_proposal", {"proposal_id": pid})})
+
+
+def create_app(database, review_key, reviewer_id):
+    database = Path(database).resolve()
+    if not review_key or not reviewer_id.strip():
+        raise ValueError("A staff review key and reviewer identity are required.")
+
+    @asynccontextmanager
+    async def lifespan(app):
+        database.parent.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(database)) as db:
+            pricing.initialize_catalog(db)
+            proposals.initialize_storage(db)
+            delivery.initialize_delivery_storage(db)
+        args = ["-B", "-m", "app.backend.mcp_server", "--database", str(database),
+                "--retriever", "app.knowledge.semantic:retrieve", "--pdf-renderer", "app.presentation.pdf:render_pdf"]
+        env = {k: os.environ[k] for k in ("QUOTEAI_MODEL_DIR",) if k in os.environ}
+        async with Client(StdioServerParameters(command=sys.executable, args=args, cwd=ROOT, env=env)) as client:
+            app.state.client = client
+            app.state.intake_lock = asyncio.Lock()
+            yield
+
+    async def problem_handler(request, exc):
+        return JSONResponse({"error": exc.detail}, status_code=exc.status)
+
+    app = Starlette(lifespan=lifespan, exception_handlers={Problem: problem_handler},
+                    middleware=[Middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])],
+                    routes=[
+                        Route("/api/intake", intake, methods=["POST"]),
+                        Route("/api/proposals/{proposal_id}", get_proposal),
+                        Route("/api/proposals/{proposal_id}/{action}", change_proposal, methods=["POST"]),
+                        Mount("/", app=StaticFiles(directory=ROOT / "frontend/dist", html=True, check_dir=False)),
+                    ])
+    app.state.database = database
+    app.state.key = review_key
+    app.state.reviewer = approval.TrustedReviewer(reviewer_id)
+    return app

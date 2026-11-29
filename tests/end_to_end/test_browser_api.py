@@ -1,0 +1,77 @@
+"""Exercise the browser's HTTP contracts with real stdio MCP, MiniLM and SQLite."""
+
+from contextlib import closing
+from pathlib import Path
+import secrets
+import sqlite3
+from tempfile import TemporaryDirectory
+import unittest
+from uuid import uuid4
+
+import pymupdf
+from starlette.testclient import TestClient
+
+from app.web.server import create_app
+
+
+class BrowserAPIJourney(unittest.TestCase):
+    def setUp(self):
+        directory = self.enterContext(TemporaryDirectory())
+        key = secrets.token_urlsafe()
+        database = Path(directory) / "test.sqlite3"
+        self.client = self.enterContext(TestClient(create_app(database, key, "local-staff"), base_url="http://localhost"))
+        self.db = self.enterContext(closing(sqlite3.connect(database)))
+        self.staff = {"X-Review-Key": key}
+        self.request_id = str(uuid4())
+
+    def intake(self, *messages):
+        r = self.client.post("/api/intake", json={"request_id": self.request_id, "name": "Emily Carter", "email": "emily@example.com",
+                                                  "messages": list(messages)})
+        self.assertTrue(r.is_success, r.text)
+        return r.json()
+
+    def test_garden_review_retry_revision_and_pdf(self):
+        p = self.intake("How much for two garden visits, and can you come Friday?")["proposal"]
+        self.assertEqual(p["quote"]["total_cents"], 5000)
+        self.assertEqual(p["quote"]["items"][0]["quantity"], "2")
+        self.assertTrue({"SG-04", "VQ-02"} <= {c["chunk_id"] for c in p["citations"]})
+        self.assertIn("Friday (pending staff confirmation)", p["scope"])
+        url = "/api/proposals/" + p["proposal_id"]
+        self.assertEqual(self.client.get(url).json(), p)
+
+        def act(action, v, **fields):
+            return self.client.post(f"{url}/{action}", headers=self.staff, json={"version": v, **fields})
+
+        self.assertEqual(act("send", 1).json()["error"]["code"], "delivery_not_eligible")
+        self.assertEqual(self.client.post(url + "/approve", json={"version": 1}).status_code, 403)
+        self.assertEqual(act("approve", 1).json()["proposal"]["status"], "approved")
+        revised = act("edit", 1, title="Spring garden visits").json()["proposal"]
+        self.assertEqual((revised["version"], revised["status"]), (2, "drafting"))
+        for version in (1, 2):
+            self.assertEqual(act("send", version).json()["error"]["code"], "delivery_not_eligible")
+        self.assertEqual(act("approve", 1).json()["error"]["code"], "version_conflict")
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM email_outbox").fetchone()[0], 0)
+        self.assertEqual(act("approve", 2).json()["proposal"]["status"], "approved")
+        receipt = act("send", 2).json()["delivery"]
+        self.assertEqual(act("send", 2).json()["delivery"], receipt)
+        rows = self.db.execute("SELECT recipient, version, attachment_type, attachment_name, attachment FROM email_outbox").fetchall()
+        self.assertEqual(len(rows), 1)
+        email, version, mime, filename, pdf = rows[0]
+        self.assertEqual((email, version, mime, filename), ("emily@example.com", 2, "application/pdf", "proposal.pdf"))
+        with pymupdf.open(stream=pdf, filetype="pdf") as doc:
+            text = " ".join(page.get_text() for page in doc)
+            for value in ("Spring garden visits", p["proposal_id"], "v2", "$50.00", "SG-04", "VQ-02"):
+                self.assertIn(value, text)
+
+    def test_clarification_before_pricing(self):
+        first = "I need landscaping for a 2,500 sq. ft. property"
+        self.assertIn("Which service", self.intake(first)["question"])
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM quote_snapshots").fetchone()[0], 0)
+        p = self.intake(first, "One-time mowing of 2,500 sq. ft. of mowable lawn")["proposal"]
+        self.assertEqual(p["quote"]["total_cents"], 10000)
+        line, = p["quote"]["items"]
+        self.assertEqual((line["service_id"], line["quantity"], line["unit"]), ("lawn_mowing", "2500", "sq_ft"))
+        self.assertIn("SG-02", [c["chunk_id"] for c in p["citations"]])
+        duplicate = self.intake(first, "One-time mowing of 2,500 sq. ft. of mowable lawn")["proposal"]
+        self.assertEqual(duplicate, p)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM quote_snapshots").fetchone()[0], 1)

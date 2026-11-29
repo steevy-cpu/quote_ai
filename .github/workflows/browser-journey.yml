@@ -1,0 +1,35 @@
+name: Greenview browser journey
+on:
+  pull_request:
+    paths:
+      - 'app/**'
+      - 'frontend/**'
+      - 'tests/end_to_end/**'
+      - '.github/workflows/browser-journey.yml'
+permissions:
+  contents: read
+jobs:
+  chromium:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.22.0'
+      - run: python -m pip install -r app/web/requirements.txt -r tests/end_to_end/requirements.txt
+      - run: python -m playwright install --with-deps chromium
+      - name: Install pinned MiniLM model
+        run: |
+          mkdir -p ~/.cache/chroma/onnx_models/all-MiniLM-L6-v2
+          cd ~/.cache/chroma/onnx_models/all-MiniLM-L6-v2
+          curl -fsSL --retry 2 -o onnx.tar.gz https://chroma-onnx-models.s3.amazonaws.com/all-MiniLM-L6-v2/onnx.tar.gz
+          echo '913d7300ceae3b2dbc2c50d1de4baacab4be7b9380491c27fab7418616a16ec3  onnx.tar.gz' | sha256sum -c -
+          tar -xzf onnx.tar.gz onnx/model.onnx onnx/tokenizer.json
+      - run: npm ci && npm run build
+        working-directory: frontend
+      - run: python -m unittest discover -s tests/end_to_end -p test_browser_api.py -v
+      - run: python -B tests/end_to_end/browser_smoke.py
