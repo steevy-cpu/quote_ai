@@ -104,3 +104,33 @@ class BrowserAPIJourney(unittest.TestCase):
             messages.append(reply)
             self.assertIn("square feet of mowable lawn", self.intake(*messages)["question"])
             self.assertEqual(self.db.execute("SELECT COUNT(*) FROM quote_snapshots").fetchone()[0], 0)
+
+    def test_interpret_mowing_area_in_context(self):
+        first = "Lawn mowing please"
+        for reply in (
+            "Okay it’s 400 square feet.",
+            "I checked again; that comes out to 400 square feet.",
+            "I just measured it and got 400 square feet.",
+            "My lot is 2,500 sq. ft., but only 400 sq. ft. is grass",
+            "400 square feet is grass, and the lot is 2,500 square feet.",
+        ):
+            with self.subTest(reply=reply):
+                self.request_id = str(uuid4())
+                p = self.intake(first, reply)["proposal"]
+                line, = p["quote"]["items"]
+                self.assertEqual((line["quantity"], line["unit"], p["quote"]["total_cents"]), ("400", "sq_ft", 1600))
+
+    def test_only_confirm_a_known_property_measurement(self):
+        first = "Lawn mowing please"
+        for reply in (
+            "yes, all of it", "It’s 400 square meters.", "The lawn is 400 or 500 square feet.",
+            "400 sq ft is lawn and 500 sq ft is grass.", "400 sq ft of lawn, actually 500.",
+            "400 sq ft of grass and concrete.",
+        ):
+            with self.subTest(reply=reply):
+                self.assertIn("question", self.intake(first, reply))
+        lot = "It’s 2,500 square feet, but that’s the whole property."
+        self.assertIn("2,500", self.intake(first, lot)["question"])
+        self.assertIn("question", self.intake(first, lot, "Yes, except the driveway."))
+        self.assertIn("question", self.intake(first, lot, "No.", "yes, all of it"))
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM quote_snapshots").fetchone()[0], 0)

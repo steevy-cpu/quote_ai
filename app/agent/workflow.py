@@ -31,6 +31,7 @@ class Intake:
     # Optional structured choices; model may fill if validated.
     notes: str = ''
     quantity: Optional[str] = None
+    property_area_sq_ft: Optional[str] = None  # Unconfirmed lot area, separate from pricing quantity.
 
 @dataclass(frozen=True)
 class Evidence:
@@ -74,7 +75,7 @@ class IntentExtractor(Protocol):
 class NoSupportingPassages(ValueError):
     """A successful evidence search returned no usable policy passages."""
 
-SAFE_FIELDS = frozenset({'customer_name','customer_contact','service','scope','location','target_date','notes','quantity'})
+SAFE_FIELDS = frozenset({'customer_name','customer_contact','service','scope','location','target_date','notes','quantity','property_area_sq_ft'})
 REQUIRED_FIELDS = ('customer_name', 'customer_contact', 'service', 'scope', 'location', 'target_date')
 QUESTIONS = {
     'customer_name':'What name should appear on the proposal?',
@@ -120,8 +121,8 @@ class QuoteAgent:
             if len(value) > 2500: raise ValueError('Field too long')
             if key == 'customer_contact' and value and not re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+', value):
                 raise ValueError('Enter a valid email address')
-            if key == 'notes':
-                self.intake.notes = value
+            if key in ('notes', 'property_area_sq_ft'):
+                setattr(self.intake, key, value)
             elif value:
                 setattr(self.intake, key, value)
         self._log('intake_updated', fields=sorted(answers))

@@ -3,6 +3,7 @@
 from decimal import Decimal
 import re
 
+from .mowing_area import NUMBER, mowing_area, quantity
 from .workflow import Evidence, Intake, NoSupportingPassages, PricingQuote, QuoteAgent
 
 
@@ -12,11 +13,7 @@ SERVICES = {
     "yard_cleanup": r"\b(?:yard clean[- ]?up|leaf clean[- ]?up|gather (?:the )?leaves)\b",
     "garden_visit": r"\bgarden visits?\b",
 }
-WORDS = dict(zip("one two three four five six seven eight nine ten".split(), range(1, 11)))
-NUMBER = r"(?<![\w.,-])(" + "|".join(WORDS) + r"|\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)"
-AREA = r"\s*(?:sq\.?\s*ft\.?|squared?\s+(?:feet|foot))"
 MEASURES = {
-    "lawn_mowing": NUMBER + AREA + r"\s+(?:of\s+)?(?:measured\s+)?(?:mowable\s+)?(?:lawn|grass)\b",
     "yard_cleanup": NUMBER + r"\s+(?:agreed\s+)?hours?\b",
     "garden_visit": NUMBER + r"\s+(?:garden\s+)?visits?\b",
 }
@@ -40,20 +37,22 @@ class GreenviewExtractor:
             # A quantity for a different service cannot answer the pending question.
             return result
         service = matches[0] if matches else current.service
+        if service in (None, "lawn_mowing"):
+            result.update(mowing_area(message, current, service))
         if service:
             result["service"] = service
+        if service in MEASURES:
             amounts = re.findall(MEASURES[service], message)
             if awaiting_quantity and not amounts:
-                # Keep the whole-answer check: a qualified lot size is not a lawn measurement.
-                unit = {"lawn_mowing": AREA, "yard_cleanup": r"\s+hours?", "garden_visit": r"\s+visits?"}[service]
+                unit = {"yard_cleanup": r"\s+hours?", "garden_visit": r"\s+visits?"}[service]
                 reply = re.sub(r"^(?:ok(?:ay)?|yes|sure)\b[\s,]*", "", message.strip())
                 answer = re.fullmatch(NUMBER + "(?:" + unit + r")?[.!]?", reply)
                 if answer:
                     amounts = [answer.group(1)]
             if len(amounts) == 1:
-                quantity = str(WORDS.get(amounts[0], amounts[0])).replace(",", "")
-                if Decimal(quantity) > 0:
-                    result["quantity"] = quantity
+                value = quantity(amounts[0])
+                if Decimal(value) > 0:
+                    result["quantity"] = value
         return result
 
 
@@ -74,6 +73,10 @@ class GreenviewAgent(QuoteAgent):
         if missing and missing[0] == "service":
             return "Which service should we quote: lawn mowing, yard cleanup, or garden visits?"
         if missing and missing[0] == "quantity":
+            if self.intake.service == "lawn_mowing" and self.intake.property_area_sq_ft:
+                area = Decimal(self.intake.property_area_sq_ft)
+                return (f"Your property is {area:,f} sq. ft. Is all of it mowable grass? "
+                        "If only part is grass, how many square feet of mowable lawn should we quote?")
             return {
                 "lawn_mowing": "How many square feet of mowable lawn? Include the measured lawn area and unit.",
                 "yard_cleanup": "How many agreed hours of yard cleanup? If unknown, staff must estimate them.",
