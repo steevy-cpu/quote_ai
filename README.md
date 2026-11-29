@@ -48,6 +48,8 @@ Empty `.gitkeep` files keep the folders visible in GitHub.
 
 ## Run the connected Greenview workspace
 
+For PR review, run `git switch integration/browser-customer-journey` after cloning.
+
 From the repository root, use Python 3.13 with venv, Node 22.12+ with npm, and the SQLite CLI for inspection. Install the Python dependencies, then follow the [one-time MiniLM download and SHA-256 check](app/knowledge/SEMANTIC.md#model-and-setup). If you already have the verified export, the Python server reuses it offline. For a custom directory, export `QUOTEAI_MODEL_DIR` pointing to the folder containing `model.onnx` and `tokenizer.json`.
 
 ```sh
