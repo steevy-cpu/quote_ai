@@ -134,3 +134,6 @@ class BrowserAPIJourney(unittest.TestCase):
         self.assertIn("question", self.intake(first, lot, "Yes, except the driveway."))
         self.assertIn("question", self.intake(first, lot, "No.", "yes, all of it"))
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM quote_snapshots").fetchone()[0], 0)
+        for answer in ("yes, all of it,", "Yes, all of it is grass."):
+            self.request_id = str(uuid4())
+            self.assertEqual(self.intake(first, lot, answer)["proposal"]["quote"]["total_cents"], 10000)

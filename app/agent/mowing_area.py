@@ -13,7 +13,7 @@ LOT = re.compile(r"\b(?:property|lot|parcel|yard)\b")
 OTHER_SURFACE = re.compile(r"\b(?:driveway|patio|pavement|concrete|paving|house|garage|shed|building|deck|roof)\b")
 UNCERTAIN = re.compile(r"\b(?:if|maybe|might|unsure|uncertain|or|between|at least|at most|less than|more than|not sure|don't know)\b"
                        r"|\d\s*[-–—]\s*\d|\d\s+to\s+\d")
-ALL_GRASS = re.compile(r"(?:(?:yes|yeah|yep)[,\s]+)?(?:all of it|the whole (?:lot|property)"
+ALL_GRASS = re.compile(r"(?:(?:yes|yeah|yep)[,\s]+)?(?:all of it(?: is (?:mowable )?(?:grass|lawn))?|the whole (?:lot|property)"
                        r"|(?:it(?:'s| is) )?all (?:mowable )?(?:grass|lawn))|yes|yeah|yep")
 
 
@@ -48,7 +48,7 @@ def mowing_area(message, current, service):
     message = message.lower().replace("’", "'").strip()
     pending = current.service == "lawn_mowing" and not current.quantity
     known_lot = current.property_area_sq_ft
-    answer = message.rstrip(".! ").strip()
+    answer = message.rstrip(".,! ").strip()
     if pending and known_lot and ALL_GRASS.fullmatch(answer):
         return {"quantity": known_lot}
     if pending and re.match(r"^no\b", answer) and not AREA.search(answer):
