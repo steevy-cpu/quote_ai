@@ -6,9 +6,11 @@ from datetime import datetime, timezone
 import asyncio
 import json
 import os
+import re
 import secrets
 import sqlite3
 import sys
+from urllib.parse import urlsplit
 from uuid import UUID
 
 import anyio
@@ -349,8 +351,27 @@ async def change_proposal(request):
     return JSONResponse({"proposal": await call(request, "get_proposal", {"proposal_id": pid})})
 
 
+def public_form_origin(value):
+    """Accept the externally served root origin, never a staff path or a host wildcard."""
+    if not value:
+        return None
+    parts = urlsplit(value)
+    host = parts.hostname or ""
+    if (parts.scheme not in ("http", "https") or not re.fullmatch(r"[a-z0-9.-]+", host)
+            or parts.username is not None or parts.password is not None or parts.path not in ("", "/")
+            or parts.query or parts.fragment or any(ch.isspace() for ch in value)
+            or (parts.scheme == "http" and host not in ("localhost", "127.0.0.1"))):
+        raise ValueError("QUOTEAI_PUBLIC_BASE_URL must be an HTTPS origin, or a local HTTP preview origin.")
+    port = parts.port
+    return f"{parts.scheme}://{host}" + (f":{port}" if port is not None else "")
+
+
 def create_app(database, review_key, reviewer_id):
     database = Path(database).resolve()
+    origin = public_form_origin(os.environ.get("QUOTEAI_PUBLIC_BASE_URL"))
+    hosts = ["localhost", "127.0.0.1"]
+    if origin:
+        hosts.append(urlsplit(origin).hostname)
     if not review_key or not reviewer_id.strip():
         raise ValueError("A staff review key and reviewer identity are required.")
 
@@ -376,13 +397,20 @@ def create_app(database, review_key, reviewer_id):
     async def problem_handler(request, exc):
         return JSONResponse({"error": exc.detail}, status_code=exc.status, headers={"Cache-Control": "no-store"})
 
-    async def staff_page(request):
+    async def sharing(request):
+        url = origin + "/" if origin else str(request.url.replace(path="/", query=""))
+        return JSONResponse({"url": url})
+
+    async def workspace_page(request):
         if request.url.path == "/" and "demo" in request.query_params:
             return RedirectResponse("/staff", status_code=307)
-        return FileResponse(ROOT / "frontend/dist/index.html")
+        headers = {}
+        if request.url.path.rstrip("/") == "/staff":
+            headers = {"Content-Security-Policy": "frame-ancestors 'none'", "X-Frame-Options": "DENY"}
+        return FileResponse(ROOT / "frontend/dist/index.html", headers=headers)
 
     app = Starlette(lifespan=lifespan, exception_handlers={Problem: problem_handler},
-                    middleware=[Middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])],
+                    middleware=[Middleware(TrustedHostMiddleware, allowed_hosts=hosts)],
                     routes=[
                         Route("/api/intake", intake, methods=["POST"]),
                         Route("/api/proposals", staff_only(list_proposals)),
@@ -391,9 +419,10 @@ def create_app(database, review_key, reviewer_id):
                         Route("/api/proposals/{proposal_id}/{action}", staff_only(change_proposal), methods=["POST"]),
                         Route("/api/pricing", staff_only(catalog), methods=["GET", "POST"]),
                         Route("/api/integrations", staff_only(integrations)),
-                        Route("/", staff_page),
-                        Route("/staff", staff_page),
-                        Route("/staff/", staff_page),
+                        Route("/api/quote-form", staff_only(sharing)),
+                        Route("/", workspace_page),
+                        Route("/staff", workspace_page),
+                        Route("/staff/", workspace_page),
                         Mount("/", app=StaticFiles(directory=ROOT / "frontend/dist", html=True, check_dir=False)),
                     ])
     app.state.database = database

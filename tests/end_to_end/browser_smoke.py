@@ -304,8 +304,11 @@ def main():
         url = f"http://127.0.0.1:{port}"
         db = Path(temp) / "journey.sqlite3"
         key = secrets.token_urlsafe()
+        env = {**os.environ, "QUOTEAI_REVIEW_KEY": key}
+        if "--sharing" in sys.argv:
+            env["QUOTEAI_PUBLIC_BASE_URL"] = f"http://localhost:{port}"
         server = subprocess.Popen([sys.executable, "-B", "-m", "app.web", "--port", str(port),
-                                   "--database", str(db)], cwd=root, env={**os.environ, "QUOTEAI_REVIEW_KEY": key})
+                                   "--database", str(db)], cwd=root, env=env)
         try:
             for _ in range(100):
                 if server.poll() is not None:
@@ -326,6 +329,11 @@ def main():
                     browser.close()
                     return
                 dashboard = unlock_staff(staff, url, key)
+                if "--sharing" in sys.argv:
+                    from browser_sharing import sharing_journey
+                    sharing_journey(dashboard, staff, customer, url, db)
+                    browser.close()
+                    return
                 page = customer.new_page()
                 page.goto(url)
                 customer_requests(page, db)

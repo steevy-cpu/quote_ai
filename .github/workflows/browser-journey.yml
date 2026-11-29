@@ -38,6 +38,9 @@ jobs:
       - run: python -B tests/end_to_end/browser_smoke.py --staff-mvp
         env:
           QUOTEAI_PDF_REVIEW_DIR: ${{ runner.temp }}/pdf-review
+      - run: python -B tests/end_to_end/browser_smoke.py --sharing
+        env:
+          QUOTEAI_PDF_REVIEW_DIR: ${{ runner.temp }}/pdf-review
       - uses: actions/upload-artifact@v4
         with:
           name: greenview-staff-review

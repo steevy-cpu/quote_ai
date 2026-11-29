@@ -63,6 +63,19 @@ python -m app.web --database data/generated/pricing.sqlite3
 
 Set a local staff review key at the terminal prompt. Python serves both pages, initializes proposal and outbox tables, and launches the MCP server with the local MiniLM model and PDF renderer. The customer intake uses local rules and needs no LLM credential.
 
+### Share the Greenview quote form
+
+Unlock `/staff` and choose **Share quote form** on the dashboard or **Tools → Quote form**. **Copy link** and **Open form** use the displayed customer URL. Under **Add it to your website**, copy the button or iframe HTML into your site. The iframe uses the same form, scrolls on small screens, and includes a full-page link.
+
+For a deployment, set the Python server environment variable to the public HTTPS origin that serves this app, then restart the server. For example:
+
+```sh
+export QUOTEAI_PUBLIC_BASE_URL=https://quotes.greenview.example
+python -m app.web --database data/generated/pricing.sqlite3
+```
+
+Replace the example domain with yours. Route that hostname through your HTTPS reverse proxy to the loopback app, including `/`, `/assets/`, and `/api/intake`. Use an HTTPS page for the embedding website as well. If the proxy sets framing headers, allow the public form to be framed by your website and preserve the app’s framing restrictions on `/staff`. With the setting unset, the sharing screen uses the current app origin. A localhost link is a preview on the same computer.
+
 ### Two-window demo
 
 1. Open the [Greenview customer form](http://127.0.0.1:8000/). Submit “I need landscaping for a 2,500 sq. ft. property.” Leave the clarification open.
@@ -78,3 +91,5 @@ sqlite3 -header -column data/generated/pricing.sqlite3 \
 ```
 
 For acceptance testing, install `python -m pip install -r tests/end_to_end/requirements.txt`. Run `python -m unittest discover -s tests/end_to_end -p test_browser_api.py -v` for API/MCP checks. Run `python -m playwright install chromium`, then `python tests/end_to_end/browser_smoke.py` for the actual browser journey. Each check creates its own temporary database.
+
+To verify clipboard sharing and cross-origin embedding on a phone-sized viewport, run `python tests/end_to_end/browser_smoke.py --sharing` with the same browser test setup.

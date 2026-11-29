@@ -1,8 +1,9 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { ArrowRight, Database, DollarSign, FileCheck2, FileText, Inbox, LayoutDashboard, LockKeyhole, RefreshCw, Send, ShieldCheck } from 'lucide-react';
+import { ArrowRight, Database, DollarSign, FileCheck2, FileText, Inbox, LayoutDashboard, Link2, LockKeyhole, RefreshCw, Send, ShieldCheck } from 'lucide-react';
 import { PageHeader, RequestRow, StatCard, WorkspaceLayout, type NavigationItem } from './WorkspaceLayout';
 import { Badge, Field, InfoBox, SectionCard } from './components';
 import { CompanyRates, Integrations, rateLabel, serviceName, unitName } from './StaffTools';
+import QuoteFormSharing from './QuoteFormSharing';
 import { api, request } from './connectedApi';
 
 type Summary = {
@@ -28,13 +29,14 @@ type OutboxEntry = {
   created_at: string; attachment_type: string | null; title: string; customer_name: string;
 };
 type InboxData = { requests: Summary[]; outbox: OutboxEntry[] };
-type Screen = 'dashboard' | 'requests' | 'outbox' | 'pricing' | 'integrations';
+type Screen = 'dashboard' | 'requests' | 'outbox' | 'pricing' | 'integrations' | 'quote-form';
 const navigation: NavigationItem<Screen>[] = [
   { key: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { key: 'requests', label: 'Requests', icon: Inbox },
   { key: 'outbox', label: 'Local outbox', icon: Send },
 ];
 const tools: NavigationItem<Screen>[] = [
+  { key: 'quote-form', label: 'Quote form', icon: Link2 },
   { key: 'pricing', label: 'Pricing', icon: DollarSign },
   { key: 'integrations', label: 'Integrations', icon: Database },
 ];
@@ -102,7 +104,7 @@ function StaffDashboard({ staffKey, initial, lock }: { staffKey: string; initial
   const approved = data.requests.filter(r => r.status === 'approved');
   const matches = data.requests.filter(r => [r.customer_name, r.request_id, ...r.messages, ...r.work, statusLabel(r.status)].join(' ').toLowerCase().includes(query.trim().toLowerCase()));
   const reload = <button className="btn btn-secondary" onClick={() => setRefresh(n => n + 1)}><RefreshCw size={16}/> Refresh requests</button>;
-  return <WorkspaceLayout screen={screen} home="dashboard" navigate={navigate} navigation={navigation} tools={tools} mobile={[...navigation, ...tools]}
+  return <WorkspaceLayout screen={screen} home="dashboard" navigate={navigate} navigation={navigation} tools={tools} mobile={[...navigation, ...tools.filter(item => item.key !== 'quote-form')]}
     company="Greenview Services" subtitle="Staff workspace" search={query}
     onSearch={value => { setRequestId(''); setScreen('requests'); setQuery(value); }}
     account={<button className="btn btn-secondary" onClick={lock}><LockKeyhole size={15}/> Lock workspace</button>}>
@@ -117,8 +119,11 @@ function StaffDashboard({ staffKey, initial, lock }: { staffKey: string; initial
         </SectionCard>
       </> : screen === 'pricing' ? <><PageHeader eyebrow="TOOLS" title="Pricing"/><CompanyRates staffKey={staffKey}/></> :
       screen === 'integrations' ? <><PageHeader eyebrow="TOOLS" title="Connections"/><Integrations staffKey={staffKey}/></> :
+      screen === 'quote-form' ? <QuoteFormSharing staffKey={staffKey}/> :
       screen === 'dashboard' ? <>
-        <PageHeader eyebrow="OVERVIEW" title="QuoteAI | Greenview staff workspace" action={reload}/>
+        <PageHeader eyebrow="OVERVIEW" title="QuoteAI | Greenview staff workspace" action={<div className="action-buttons">{reload}
+          <button className="btn btn-primary" onClick={() => navigate('quote-form')}><Link2 size={16}/> Share quote form</button>
+        </div>}/>
         <div className="stats-grid">
           <StatCard label="Customer requests" value={new Set(data.requests.map(r => r.request_id)).size} icon={Inbox}/>
           <StatCard label="Pending review" value={pending.length} icon={FileText}/>

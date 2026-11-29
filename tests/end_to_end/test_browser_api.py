@@ -8,6 +8,7 @@ import unicodedata
 from tempfile import TemporaryDirectory
 import unittest
 from uuid import uuid4
+from unittest.mock import patch
 
 import pymupdf
 from starlette.testclient import TestClient
@@ -313,3 +314,23 @@ class BrowserAPIJourney(unittest.TestCase):
         self.assertEqual(result["Company knowledge"], "Connected")
         for table in ("website_requests", "quote_snapshots", "proposal_versions", "email_outbox"):
             self.assertEqual(self.db.execute(f"SELECT count(*) FROM {table}").fetchone(), (0,))
+
+    def test_quote_form_sharing_and_frame_policy(self):
+        info = "/api/quote-form"
+        self.assertEqual(self.client.get(info).status_code, 403)
+        self.assertEqual(self.client.get(info, headers=self.staff).json()["url"], "http://localhost/")
+        for path in ("/staff", "/staff/", "/?demo"):
+            response = self.client.get(path)
+            self.assertEqual(response.headers["content-security-policy"], "frame-ancestors 'none'")
+            self.assertEqual(response.headers["x-frame-options"], "DENY")
+        self.assertNotIn("x-frame-options", self.client.get("/").headers)
+        public = "https://quotes.greenview.example:8443"
+        with patch.dict("os.environ", QUOTEAI_PUBLIC_BASE_URL=public):
+            app = create_app(":memory:", self.staff["X-Review-Key"], "test-reviewer")
+            client = TestClient(app, base_url=public)
+            self.addCleanup(client.close)
+            self.assertEqual(client.get(info, headers=self.staff).json(), {"url": public + "/"})
+            self.assertEqual(client.get(info, headers={**self.staff, "Host": "unconfigured.example"}).status_code, 400)
+        for invalid in ("https://*.example", "https://staff:key@example.com", public + "/staff", "javascript:example"):
+            with patch.dict("os.environ", QUOTEAI_PUBLIC_BASE_URL=invalid), self.assertRaises(ValueError):
+                create_app(":memory:", "key", "test-reviewer")
