@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from enum import Enum
 from hashlib import sha256
-from typing import Protocol, Optional
+from typing import Protocol, Optional, runtime_checkable
 import json, re, secrets
 
 class ProposalState(str, Enum):
@@ -30,6 +30,8 @@ class Intake:
     target_date: Optional[str] = None
     # Optional structured choices; model may fill if validated.
     notes: str = ''
+    quantity: Optional[str] = None
+    property_area_sq_ft: Optional[str] = None  # Unconfirmed lot area, separate from pricing quantity.
 
 @dataclass(frozen=True)
 class Evidence:
@@ -56,17 +58,24 @@ class PricingQuote:
             total += value
         return total.quantize(Decimal('0.01'))
 
-class ToolPorts(Protocol):
-    """Adapters implemented after inspecting actual backend/RAG contracts."""
+class DraftPorts(Protocol):
     def retrieve_company_evidence(self, query: str) -> list[Evidence]: ...
     def request_pricing(self, intake: Intake) -> PricingQuote: ...
+
+@runtime_checkable
+class ToolPorts(DraftPorts, Protocol):
+    """Ports for the original in-memory approval flow."""
     def request_delivery(self, proposal: str, customer_contact: str, approval_id: str) -> str: ...
 
 class IntentExtractor(Protocol):
     """Optional natural-language parser or LLM should return only whitelisted fields."""
     def extract(self, customer_message: str, current: Intake) -> dict[str, str]: ...
 
-SAFE_FIELDS = frozenset({'customer_name','customer_contact','service','scope','location','target_date','notes'})
+
+class NoSupportingPassages(ValueError):
+    """A successful evidence search returned no usable policy passages."""
+
+SAFE_FIELDS = frozenset({'customer_name','customer_contact','service','scope','location','target_date','notes','quantity','property_area_sq_ft'})
 REQUIRED_FIELDS = ('customer_name', 'customer_contact', 'service', 'scope', 'location', 'target_date')
 QUESTIONS = {
     'customer_name':'What name should appear on the proposal?',
@@ -75,11 +84,12 @@ QUESTIONS = {
     'scope':'What work and approximate quantities should the proposal cover?',
     'location':'Where will the work take place?',
     'target_date':'When would you like the work performed?',
+    'quantity':'What quantity should we quote for this service?',
 }
 
 @dataclass
 class QuoteAgent:
-    tools: ToolPorts
+    tools: DraftPorts
     request_id: str = field(default_factory=lambda: 'REQ-' + secrets.token_hex(5).upper())
     intake: Intake = field(default_factory=Intake)
     state: ProposalState = ProposalState.COLLECTING
@@ -90,12 +100,13 @@ class QuoteAgent:
     approval_id: Optional[str] = None
     approver: Optional[str] = None
     events: list[dict] = field(default_factory=list)
+    required_fields: tuple[str, ...] = REQUIRED_FIELDS
 
     def _log(self, action: str, **details):
         self.events.append({'event':action, 'utc':datetime.now(timezone.utc).isoformat(), **details})
 
     def missing(self) -> list[str]:
-        return [name for name in REQUIRED_FIELDS if not getattr(self.intake, name)]
+        return [name for name in self.required_fields if not getattr(self.intake, name)]
 
     def next_question(self) -> Optional[str]:
         missing = self.missing()
@@ -110,8 +121,8 @@ class QuoteAgent:
             if len(value) > 2500: raise ValueError('Field too long')
             if key == 'customer_contact' and value and not re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+', value):
                 raise ValueError('Enter a valid email address')
-            if key == 'notes':
-                self.intake.notes = value
+            if key in ('notes', 'property_area_sq_ft'):
+                setattr(self.intake, key, value)
             elif value:
                 setattr(self.intake, key, value)
         self._log('intake_updated', fields=sorted(answers))
@@ -125,7 +136,7 @@ class QuoteAgent:
         self.intake_update(fields)
         return self.next_question()
 
-    def prepare_draft(self) -> str:
+    def prepare_draft(self, *, evidence_query: Optional[str] = None) -> str:
         """No pricing/delivery actions until requirements are complete; ground copy in evidence."""
         if self.state != ProposalState.COLLECTING: raise ValueError('Draft already processed')
         if self.missing(): raise ValueError(f'Missing required information: {", ".join(self.missing())}')
@@ -138,10 +149,10 @@ class QuoteAgent:
             if not price.quote_id.strip() or not price.currency.strip() or not price.line_items:
                 raise ValueError('Incomplete pricing result')
             evidence = self.tools.retrieve_company_evidence(
-                f'{self.intake.service} {self.intake.scope} policies terms conditions capabilities'
+                evidence_query or f'{self.intake.service} {self.intake.scope} policies terms conditions capabilities'
             )
             if not evidence:
-                raise ValueError('No company evidence available; proposal cannot be grounded')
+                raise NoSupportingPassages('No company evidence available; proposal cannot be grounded')
             valid = []
             for item in evidence[:6]:
                 if item.source_id.strip() and item.title.strip() and item.text.strip():
@@ -199,6 +210,8 @@ class QuoteAgent:
         if self.state != ProposalState.APPROVED or not self.approval_id:
             raise PermissionError('Business approval is required before requesting delivery')
         # Tool call occurs ONLY after explicit approval of exact draft.
+        if not isinstance(self.tools, ToolPorts):
+            raise ValueError('Use the stored proposal version for delivery.')
         ticket = self.tools.request_delivery(self.proposal, self.intake.customer_contact, self.approval_id)
         if not ticket: raise ValueError('Delivery tool returned no request identifier')
         self.state = ProposalState.DELIVERY_REQUESTED

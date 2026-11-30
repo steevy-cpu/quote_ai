@@ -1,23 +1,22 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
   ArrowLeft, ArrowRight, Bell, Building2, CalendarClock, Check,
-  CheckCircle2, ChevronRight, ClipboardList, Clock3, Database, Download, Eye,
-  FileCheck2, FilePlus2, FileText, Inbox, LayoutDashboard, Mail, Menu,
-  Plus, Save, Search, Send, Settings2, ShieldCheck,
+  CheckCircle2, ClipboardList, Clock3, Database, Download, Eye,
+  FileCheck2, FilePlus2, FileText, Inbox, LayoutDashboard, Mail,
+  Plus, Save, Send, Settings2, ShieldCheck,
   Sparkles, Trash2, X,
 } from 'lucide-react';
-import type { LucideIcon } from 'lucide-react';
+import { WorkspaceLayout, PageHeader, RequestRow, StatCard, type NavigationItem } from './WorkspaceLayout';
 import { Badge, EmptyState, Field, InfoBox, SectionCard } from './components';
 import { DEMO_REQUESTS, EMPTY_QUOTE, INITIAL_WORKSPACE, MONEY, SAMPLE_RATES, SUM, formErrors } from './demoData';
 import type { CustomerRequest, Quote, QuoteLineItem, Screen, WorkspaceData } from './types';
 
 const STORE_KEY = 'quoteai-local-demo-v1';
 
-type NavigationItem = { key: Screen; label: string; icon: LucideIcon };
-const WORKSPACE_NAV: NavigationItem[] = [
+const WORKSPACE_NAV: NavigationItem<Screen>[] = [
   { key: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { key: 'requests', label: 'Requests', icon: Inbox },
-  { key: 'builder', label: 'Create proposal', icon: FilePlus2 },
+  { key: 'builder', label: 'Create proposal', mobileLabel: 'New quote', icon: FilePlus2 },
   { key: 'editor', label: 'Proposal editor', icon: FileText },
   { key: 'preview', label: 'PDF preview', icon: Eye },
   { key: 'followups', label: 'Follow-ups', icon: CalendarClock },
@@ -32,10 +31,6 @@ function loadData(): WorkspaceData {
     }
   } catch { /* Private browsing / invalid demo data: use defaults. */ }
   return INITIAL_WORKSPACE;
-}
-
-function PageHeader({ eyebrow, title, description, action }: { eyebrow: string; title: string; description: string; action?: ReactNode }) {
-  return <header className="page-header"><div><p className="eyebrow">{eyebrow}</p><h1>{title}</h1><p className="page-description">{description}</p></div>{action && <div className="page-actions">{action}</div>}</header>;
 }
 
 function PrimaryButton({ children, onClick, disabled = false, kind = 'primary', className = '', type = 'button' }: { children: ReactNode; onClick?: () => void; disabled?: boolean; kind?: 'primary' | 'secondary' | 'ghost'; className?: string; type?: 'button' | 'submit' }) {
@@ -58,7 +53,6 @@ export default function App() {
   const [search, setSearch] = useState('');
   const [toast, setToast] = useState('');
   const [formNotice, setFormNotice] = useState('');
-  const [menuOpen, setMenuOpen] = useState(false);
 
   const quote = workspace.quote;
   const company = workspace.company;
@@ -74,7 +68,6 @@ export default function App() {
 
   function navigate(to: Screen) {
     setScreen(to);
-    setMenuOpen(false);
     setFormNotice('');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
@@ -161,32 +154,11 @@ export default function App() {
     navigate('preview');
   }
 
-  const navButton = (item: NavigationItem, mobile = false) => {
-    const Icon = item.icon;
-    return <button key={item.key} className={`${mobile ? 'mobile-link' : 'nav-link'} ${screen === item.key ? 'active' : ''}`} onClick={() => navigate(item.key)} aria-current={screen === item.key ? 'page' : undefined}>
-      <Icon size={mobile ? 19 : 18}/><span>{mobile && item.key === 'builder' ? 'New quote' : item.label}</span>
-    </button>;
-  };
-
-  return <div className="app-shell">
-    <aside className={`sidebar ${menuOpen ? 'sidebar-open' : ''}`}>
-      <button className="brand" onClick={() => navigate('dashboard')}><span className="brand-icon"><Sparkles size={18}/></span><span>quote<span className="brand-highlight">ai</span></span></button>
-      <div className="nav-caption">WORKSPACE</div>
-      <nav aria-label="Workspace navigation" className="sidebar-nav">{WORKSPACE_NAV.map(item => navButton(item))}</nav>
-      <div className="sidebar-divider"/>
-      <div className="nav-caption">TOOLS</div>
-      <nav aria-label="Tools"><button className={`nav-link ${screen === 'settings' ? 'active' : ''}`} onClick={() => navigate('settings')}><Settings2 size={18}/> Settings</button></nav>
-      <div className="sidebar-bottom"><div className="workspace-avatar">G</div><div><strong>{company.name}</strong><small>Local demo workspace</small></div><ChevronRight size={16}/></div>
-    </aside>
-
-    <div className="main-area">
-      <div className="topbar">
-        <button className="menu-toggle" onClick={() => setMenuOpen(!menuOpen)} aria-label={menuOpen ? 'Close navigation' : 'Open navigation'}>{menuOpen ? <X size={20}/> : <Menu size={20}/>}</button>
-        <div className="topbar-search"><Search size={18}/><input aria-label="Search customer requests" placeholder="Search requests, customers..." value={search} onChange={event => { setSearch(event.target.value); navigate('requests'); }}/></div>
-        <div className="topbar-right"><Badge tone="teal"><span className="small-dot"/> Demo workspace</Badge><button className="icon-button" title="No real notifications connected" aria-label="Notifications not connected"><Bell size={18}/></button><button className="top-account" onClick={() => navigate('settings')}><span>OC</span><b>My workspace</b></button></div>
-      </div>
-
-      <main className="content">
+  return <WorkspaceLayout<Screen> screen={screen} home="dashboard" navigate={navigate} navigation={WORKSPACE_NAV}
+    mobile={[WORKSPACE_NAV[0], WORKSPACE_NAV[1], WORKSPACE_NAV[2], WORKSPACE_NAV[5]]}
+    tools={[{ key: 'settings', label: 'Settings', icon: Settings2 }]} company={company.name} subtitle="Local demo workspace"
+    search={search} onSearch={value => { setSearch(value); navigate('requests'); }}
+    account={<><Badge tone="teal"><span className="small-dot"/> Demo workspace</Badge><button className="icon-button" title="No real notifications connected" aria-label="Notifications not connected"><Bell size={18}/></button><button className="top-account" onClick={() => navigate('settings')}><span>OC</span><b>My workspace</b></button></>}>
         {screen === 'dashboard' && <>
           <PageHeader eyebrow="OVERVIEW" title="Good morning, welcome to QuoteAI" description="A clearer way to turn customer requests into client-ready proposals." action={<PrimaryButton onClick={startNew}><Plus size={17}/> New proposal</PrimaryButton>}/>
           <InfoBox title="Local demonstration" tone="blue">All customers, requests and rates displayed here are examples. No inbox, AI model, pricing database or email sender is connected.</InfoBox>
@@ -196,11 +168,11 @@ export default function App() {
               { label: 'Current draft', value: quote.items.length ? '1' : '0', icon: FileText, hint: quote.items.length ? 'Awaiting your review' : 'Create your first quote' },
               { label: 'Approved locally', value: quote.approved ? '1' : '0', icon: ShieldCheck, hint: 'Not sent to any customer' },
               { label: 'Follow-ups scheduled', value: '0', icon: CalendarClock, hint: 'Backend connection required' },
-            ].map(stat => <SectionCard key={stat.label} className="stat-card"><div className="stat-top"><span>{stat.label}</span><stat.icon size={19}/></div><div className="stat-value">{stat.value}</div><p>{stat.hint}</p></SectionCard>)}
+            ].map(stat => <StatCard key={stat.label} {...stat}/>)}
           </div>
           <div className="dashboard-grid">
             <SectionCard title="Recent customer requests" icon={<Inbox size={19}/>} aside={<button className="text-link" onClick={() => navigate('requests')}>View all <ArrowRight size={15}/></button>}>
-              <div className="request-list">{DEMO_REQUESTS.map(request => <button className="request-row" key={request.id} onClick={() => fromRequest(request)}><div className="request-initial">{request.customerName.split(' ').map(p => p[0]).join('')}</div><div className="request-copy"><strong>{request.subject}</strong><small>{request.customerName} · {request.received}</small></div><Badge tone={request.status === 'New' ? 'blue' : 'neutral'}>{request.status}</Badge><ChevronRight className="request-chevron" size={18}/></button>)}</div>
+              <div className="request-list">{DEMO_REQUESTS.map(request => <RequestRow key={request.id} name={request.customerName} title={request.subject} detail={request.customerName + ' · ' + request.received} badge={<Badge tone={request.status === 'New' ? 'blue' : 'neutral'}>{request.status}</Badge>} onClick={() => fromRequest(request)}/>)}</div>
             </SectionCard>
             <SectionCard className="action-card" title="Your proposal workspace" icon={<Sparkles size={19}/>}><div className="action-illustration"><FileCheck2 size={42}/><span className="action-sparkle"><Sparkles size={16}/></span></div><h3>From request to polished PDF</h3><p>Capture project details, check sample prices, edit the quote and print a PDF preview.</p><PrimaryButton onClick={quote.items.length ? () => navigate('editor') : startNew}>{quote.items.length ? 'Continue current draft' : 'Create a proposal'} <ArrowRight size={17}/></PrimaryButton></SectionCard>
           </div>
@@ -280,11 +252,6 @@ export default function App() {
           </div><div className="settings-actions"><PrimaryButton onClick={() => notify('Company profile saved in this browser.')}><Save size={17}/> Save profile</PrimaryButton></div></SectionCard>
           <SectionCard title="Integrations" icon={<Database size={19}/>}><p className="card-subtitle">These connectors will be enabled after the backend contract is agreed.</p><div className="integration-list">{['Customer email (MCP)', 'Knowledge & pricing', 'AI proposal pipeline', 'Proposal sending', '3-day follow-ups'].map(name => <div key={name}><span>{name}</span><Badge tone="neutral">Not connected</Badge></div>)}</div></SectionCard></div>
         </>}
-      </main>
-    </div>
-
-    <nav className="mobile-nav" aria-label="Mobile navigation">{[WORKSPACE_NAV[0], WORKSPACE_NAV[1], WORKSPACE_NAV[2], WORKSPACE_NAV[5]].map(item => navButton(item, true))}</nav>
-    {menuOpen && <button className="menu-overlay" aria-label="Close navigation menu" onClick={() => setMenuOpen(false)}/>}
     {toast && <div className="toast" role="status"><CheckCircle2 size={18}/><span>{toast}</span><button aria-label="Dismiss message" onClick={() => setToast('')}><X size={16}/></button></div>}
-  </div>;
+  </WorkspaceLayout>;
 }

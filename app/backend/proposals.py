@@ -28,8 +28,9 @@ REQUEST = object_schema({
     "request_id": TEXT,
     "customer_name": TEXT,
     "customer_email": TEXT,
+    "service_address": TEXT,
     "message": TEXT,
-})
+}, ["schema_version", "request_id", "customer_name", "customer_email", "message"])
 SAVE_SCHEMA = object_schema({
     "request_id": TEXT,
     "quote_id": TEXT,
@@ -96,7 +97,7 @@ def store_quote(connection: sqlite3.Connection, quote: dict) -> None:
         )
 
 
-def save_proposal(connection: sqlite3.Connection, arguments: dict) -> dict:
+def save_proposal(connection: sqlite3.Connection, arguments: dict, *, adjusted_quote=None) -> dict:
     if not SAVE_VALIDATOR.is_valid(arguments):
         return error("invalid_arguments", "Provide valid proposal fields and use only the advertised arguments.")
 
@@ -121,20 +122,22 @@ def save_proposal(connection: sqlite3.Connection, arguments: dict) -> dict:
             proposal_id = str(uuid4())
         else:
             latest = connection.execute("""
-                SELECT version, request_id FROM proposal_versions
+                SELECT version, request_id, status FROM proposal_versions
                 WHERE proposal_id = ? ORDER BY version DESC LIMIT 1
             """, (proposal_id,)).fetchone()
             if latest is None:
                 return error("proposal_not_found", "The proposal was not found.")
             if latest[0] != expected_version:
                 return error("version_conflict", "Retrieve the latest version before revising.")
+            if adjusted_quote is not None and latest[2] == "sent":
+                return error("already_staged", "Create a new draft version before adjusting a staged proposal.")
             if latest[1] != request_id:
                 return error("invalid_customer_request", "A revision must keep the original request ID.")
             version = latest[0] + 1
             status = "drafting"
 
         quote_id = arguments["quote_id"]
-        if connection.execute(
+        if adjusted_quote is None and connection.execute(
             "SELECT 1 FROM quote_snapshots WHERE quote_id = ?", (quote_id,),
         ).fetchone() is None:
             return error("quote_not_found", "Calculate the quote through MCP before saving the proposal.")
@@ -151,6 +154,9 @@ def save_proposal(connection: sqlite3.Connection, arguments: dict) -> dict:
             )
         elif request is not None and request != json.loads(saved_request[0]):
             return error("request_conflict", "This request ID already belongs to a different customer request.")
+
+        if adjusted_quote is not None:
+            connection.execute("INSERT INTO quote_snapshots VALUES (?, ?)", (quote_id, json.dumps(adjusted_quote)))
 
         connection.execute("""
             INSERT INTO proposal_versions (

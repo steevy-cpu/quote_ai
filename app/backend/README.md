@@ -105,6 +105,7 @@ Successful results are JSON objects in the SDK's `structured_content`.
   and `source`.
 - A **customer request** contains strings named `schema_version` (currently
   `"0.1"`), `request_id`, `customer_name`, `customer_email`, and `message`.
+  The optional `service_address` string is saved alongside the message for staff review and the proposal PDF.
 - **Review metadata** contains `decision`, UTC `reviewed_at`, and `comments`
   (a string or null). The backend keeps the reviewer identity in SQLite.
 
